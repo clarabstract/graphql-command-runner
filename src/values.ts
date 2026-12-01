@@ -1,0 +1,116 @@
+import {
+  GraphQLError,
+  getNullableType,
+  isAbstractType,
+  isEnumType,
+  isInputObjectType,
+  isListType,
+  isNonNullType,
+  isObjectType,
+  isScalarType,
+  type GraphQLArgument,
+  type GraphQLInputType,
+  type GraphQLObjectType,
+  type GraphQLOutputType,
+  type GraphQLSchema,
+} from 'graphql';
+import { decodeId, encodeId } from './ids.ts';
+import { badInput, InvalidResultError } from './errors.ts';
+
+// Arguments in: wire-form IDs become UUIDs before a handler sees them.
+
+function decodeInput(type: GraphQLInputType, value: unknown, path: string): unknown {
+  if (value === null || value === undefined) return value;
+  const t = getNullableType(type) as GraphQLInputType;
+  if (isListType(t)) {
+    const item = t.ofType as GraphQLInputType;
+    return Array.isArray(value) ? value.map((v, i) => decodeInput(item, v, `${path}[${i}]`)) : decodeInput(item, value, path);
+  }
+  if (isInputObjectType(t)) {
+    const input = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const [name, field] of Object.entries(t.getFields())) {
+      if (Object.hasOwn(input, name)) out[name] = decodeInput(field.type, input[name], `${path}.${name}`);
+    }
+    return out;
+  }
+  if (isScalarType(t) && t.name === 'ID') {
+    const uuid = decodeId(value);
+    if (uuid === undefined) throw badInput(`${path} is not a valid ID: expected 26 Crockford base32 characters.`);
+    return uuid;
+  }
+  return value;
+}
+
+/** The operation's arguments as its handler gets them. Throws a bad-input GraphQL error for a malformed ID. */
+export function decodeArguments(args: readonly GraphQLArgument[], values: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const arg of args) {
+    if (Object.hasOwn(values, arg.name)) out[arg.name] = decodeInput(arg.type, values[arg.name], arg.name);
+  }
+  return out;
+}
+
+// Results out: checked against the schema and given wire-form IDs while the
+// transaction is still open, so a result that can't be sent rolls back.
+
+function invalid(path: string, why: string): never {
+  throw new InvalidResultError(`The handler's result doesn't fit the schema at ${path}: ${why}`);
+}
+
+function prepareObject(schema: GraphQLSchema, type: GraphQLObjectType, value: unknown, path: string): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) invalid(path, `expected an object for ${type.name}`);
+  const source = value as Record<string, unknown>;
+  const out: Record<string, unknown> = { __typename: type.name };
+  for (const [name, field] of Object.entries(type.getFields())) {
+    // Fields that take arguments would need resolvers of their own; none are served yet.
+    if (field.args.length > 0) continue;
+    out[name] = prepareOutput(schema, field.type, source[name], `${path}.${name}`);
+  }
+  return out;
+}
+
+/**
+ * Checks a value against an output type and returns it ready to serialize:
+ * only the schema's fields, every ID in wire form, and `__typename` on every
+ * object so unions resolve. Throws `InvalidResultError` if it doesn't fit.
+ */
+export function prepareOutput(schema: GraphQLSchema, type: GraphQLOutputType, value: unknown, path: string): unknown {
+  if (isNonNullType(type)) {
+    if (value === null || value === undefined) invalid(path, 'missing, but the schema says it is never null');
+    return prepareOutput(schema, type.ofType, value, path);
+  }
+  if (value === null || value === undefined) return null;
+  if (isListType(type)) {
+    if (!Array.isArray(value)) invalid(path, 'expected a list');
+    return value.map((v, i) => prepareOutput(schema, type.ofType, v, `${path}[${i}]`));
+  }
+  if (isScalarType(type)) {
+    if (type.name === 'ID') {
+      const wire = encodeId(value);
+      if (wire === undefined) invalid(path, 'an ID must be a UUID');
+      return wire;
+    }
+    try {
+      return type.serialize(value);
+    } catch (error) {
+      invalid(path, error instanceof GraphQLError ? error.message : String(error));
+    }
+  }
+  if (isEnumType(type)) {
+    try {
+      return type.serialize(value);
+    } catch (error) {
+      invalid(path, error instanceof GraphQLError ? error.message : String(error));
+    }
+  }
+  if (isAbstractType(type)) {
+    const typename = (value as { __typename?: unknown }).__typename;
+    if (typeof typename !== 'string') invalid(path, `a ${type.name} needs a __typename naming its member type`);
+    const concrete = schema.getType(typename);
+    if (!isObjectType(concrete) || !schema.isSubType(type, concrete)) invalid(path, `${typename} is not a member of ${type.name}`);
+    return prepareObject(schema, concrete, value, path);
+  }
+  if (isObjectType(type)) return prepareObject(schema, type, value, path);
+  return invalid(path, `unsupported type ${String(type)}`);
+}

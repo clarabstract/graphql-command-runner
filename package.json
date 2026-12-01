@@ -1,0 +1,41 @@
+{
+  "name": "graphql-command-runner",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Runs each operation of a service's GraphQL schema through its handler, in one tenant-scoped Postgres transaction, behind one execute entry point every surface calls",
+  "type": "module",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "npm run build && npm run typecheck && node --test --test-global-setup=test/support/global-setup.ts \"test/**/*.test.ts\"",
+    "test:unit": "node --test \"test/unit/*.test.ts\""
+  },
+  "dependencies": {
+    "pg-tenant-guard": "file:../pg-tenant-guard"
+  },
+  "peerDependencies": {
+    "graphql": "16.15.0",
+    "postgres": "4.1.1"
+  },
+  "devDependencies": {
+    "@embedded-postgres/windows-x64": "18.7.0-beta.19",
+    "@types/node": "22.20.7",
+    "embedded-postgres": "18.7.0-beta.19",
+    "graphql": "16.15.0",
+    "postgres": "4.1.1",
+    "typescript": "6.0.3"
+  }
+}

@@ -1,0 +1,114 @@
+"""
+A test service that keeps notes in a household. It exists to exercise the
+runner: each operation is there for one behaviour.
+"""
+schema {
+  query: Query
+  mutation: Mutation
+}
+
+enum Role {
+  MEMBER
+  ADMIN
+}
+
+enum NoteColour {
+  RED
+  BLUE
+}
+
+type Note {
+  id: ID!
+  body: String!
+  colour: NoteColour!
+  authorId: ID!
+}
+
+type TransactionSettings {
+  tenantId: String!
+  userId: String!
+  roles: String!
+  readOnly: Boolean!
+}
+
+type Query {
+  """Every note in the caller's tenant."""
+  notes: [Note!]! @allow(roles: [MEMBER, ADMIN])
+
+  """One note, or null when no note in the caller's tenant has that ID."""
+  note(id: ID!): Note @allow(roles: [MEMBER, ADMIN])
+
+  """What the database sees as the caller inside the transaction."""
+  transactionSettings: TransactionSettings! @allow(roles: [MEMBER, ADMIN])
+
+  """A query whose handler tries to write, which must fail."""
+  writeFromQuery(body: String!): Note @allow(roles: [MEMBER])
+
+  """Only admins may call it."""
+  adminReport: String @allow(roles: [ADMIN])
+
+  """Takes a list of IDs and an input object holding IDs, and echoes them as the handler saw them."""
+  echoIds(ids: [ID!]!, pair: IdPair): [String!]! @allow(roles: [MEMBER])
+}
+
+input IdPair {
+  first: ID!
+  second: ID
+}
+
+type Mutation {
+  """Adds a note. Refused if the tenant already has a note with that body."""
+  addNote(body: String!, colour: NoteColour!): AddNotePayload!
+    @effect(kind: WRITE)
+    @allow(roles: [MEMBER])
+
+  """Adds a note, then returns a declared error: the note must not remain."""
+  addNoteThenRefuse(body: String!): AddNotePayload!
+    @effect(kind: WRITE)
+    @allow(roles: [MEMBER])
+
+  """Adds a note, then throws: the note must not remain and nothing internal may reach the caller."""
+  addNoteThenThrow(body: String!): AddNotePayload!
+    @effect(kind: WRITE)
+    @allow(roles: [MEMBER])
+
+  """Adds a note, then returns a result the schema can't carry: the note must not remain."""
+  addNoteBadResult(body: String!): AddNotePayload!
+    @effect(kind: WRITE)
+    @allow(roles: [MEMBER])
+
+  """Adds a note, then breaks a constraint whose name must not reach the caller."""
+  addNoteTwice(body: String!): AddNotePayload!
+    @effect(kind: WRITE)
+    @allow(roles: [MEMBER])
+
+  """Removes a note."""
+  removeNote(id: ID!): RemoveNotePayload!
+    @effect(kind: DESTRUCTIVE)
+    @allow(roles: [MEMBER, ADMIN])
+
+  """Exists in the schema but isn't built."""
+  archiveNote(id: ID!): RemoveNotePayload!
+    @effect(kind: DESTRUCTIVE)
+    @allow(roles: [MEMBER])
+}
+
+type AddNotePayload {
+  note: Note
+  errors: [AddNoteError!]!
+}
+
+union AddNoteError = BodyTaken
+
+"""The tenant already has a note with exactly this body."""
+type BodyTaken implements Error {
+  message: String!
+  note: Note!
+}
+
+type RemoveNotePayload {
+  id: ID
+  errors: [RemoveNoteError!]!
+}
+
+union RemoveNoteError = NotFound
