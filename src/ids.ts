@@ -5,12 +5,16 @@ import { getRandomValues } from 'node:crypto';
 // ASCII order, so wire IDs sort the way their UUIDs do.
 const ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz';
 const VALUE = new Map<string, number>([...ALPHABET].map((c, i) => [c, i]));
-const WIRE = /^[0-7][0-9a-hjkmnp-tv-z]{25}$/;
-const UUID = /^([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})$/i;
+// Both patterns spell out every accepted character, either case, and are
+// tested on the raw string before any case folding: toLowerCase() maps some
+// non-ASCII characters to ASCII ones (U+212A KELVIN SIGN to 'k'), and the
+// `i` flag can fold them too.
+const WIRE = /^[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$/;
+const UUID = /^([0-9a-fA-F]{8})-([0-9a-fA-F]{4})-([0-9a-fA-F]{4})-([0-9a-fA-F]{4})-([0-9a-fA-F]{12})$/;
 
 /** True when `value` is a wire-form ID: 26 Crockford base32 characters, either case. */
 export function isWireId(value: unknown): value is string {
-  return typeof value === 'string' && WIRE.test(value.toLowerCase());
+  return typeof value === 'string' && WIRE.test(value);
 }
 
 /**
@@ -20,9 +24,8 @@ export function isWireId(value: unknown): value is string {
  * values whose first character would overflow 128 bits.
  */
 export function decodeId(value: unknown): string | undefined {
-  if (typeof value !== 'string' || value.length !== 26) return undefined;
+  if (typeof value !== 'string' || !WIRE.test(value)) return undefined;
   const lower = value.toLowerCase();
-  if (!WIRE.test(lower)) return undefined;
   let n = 0n;
   for (const c of lower) n = (n << 5n) | BigInt(VALUE.get(c)!);
   const hex = n.toString(16).padStart(32, '0');

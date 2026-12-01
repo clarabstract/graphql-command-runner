@@ -5,6 +5,7 @@ import {
   getDirectiveValues,
   getNamedType,
   isEnumType,
+  isInterfaceType,
   isNonNullType,
   isObjectType,
   isUnionType,
@@ -147,8 +148,38 @@ export function readOperations(schema: GraphQLSchema): { operations: Operation[]
       });
     }
   }
-  problems.push(...unservableFields(schema));
+  problems.push(...unservableFields(schema), ...rootTypesBelowTheRoot(schema));
   return { operations, problems };
+}
+
+/**
+ * Places where a root type could appear below the root: as a field's type,
+ * a union's member, or through an interface it implements. graphql-js would
+ * run the root type's resolvers there, so one operation could run others, or
+ * a mutation could run inside a query.
+ */
+function rootTypesBelowTheRoot(schema: GraphQLSchema): string[] {
+  const roots = new Set<unknown>([schema.getQueryType(), schema.getMutationType(), schema.getSubscriptionType()].filter(Boolean));
+  const problems: string[] = [];
+  const why = 'operations are only reachable from the root';
+  for (const type of Object.values(schema.getTypeMap())) {
+    if (type.name.startsWith('__')) continue;
+    if (isObjectType(type) || isInterfaceType(type)) {
+      for (const field of Object.values(type.getFields())) {
+        const named = getNamedType(field.type);
+        if (roots.has(named)) problems.push(`${type.name}.${field.name} returns the root type ${named.name}; ${why}`);
+      }
+    }
+    if (isUnionType(type)) {
+      for (const member of type.getTypes()) {
+        if (roots.has(member)) problems.push(`${type.name} has the root type ${member.name} as a member; ${why}`);
+      }
+    }
+    if (isObjectType(type) && roots.has(type)) {
+      for (const i of type.getInterfaces()) problems.push(`${type.name} implements ${i.name}; a root type may not implement an interface`);
+    }
+  }
+  return problems;
 }
 
 /**

@@ -184,7 +184,18 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
 
   for (const op of operations) {
     const handler = given[op.name] as Handler;
-    const resolve: GraphQLFieldResolver<unknown, Record<string, unknown>> = async (_source, rawArgs, context) => {
+    const root = op.kind === 'query' ? schema.getQueryType() : schema.getMutationType();
+    const resolve: GraphQLFieldResolver<unknown, Record<string, unknown>> = async (_source, rawArgs, context, info) => {
+      // Startup refuses every schema that could reach a root field any other
+      // way; this holds even if a schema slipped past that.
+      if (info?.operation?.operation !== op.kind || info.parentType !== root || info.path?.prev !== undefined) {
+        logger.error(`${op.name} was resolved outside its root`, {
+          operation: op.name,
+          documentOperation: info?.operation?.operation,
+          parentType: info?.parentType?.name,
+        });
+        throw internalError();
+      }
       const caller = context?.[CALLER_KEY] as Caller | undefined;
       const problem = callerProblem(caller);
       if (problem || !caller) {

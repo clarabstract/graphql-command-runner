@@ -98,10 +98,16 @@ otherwise. No message text is read.
   `idempotencyKey` or `tenant`, a generated response would hold a shape not
   every surface can carry (a union or interface other than the payload's
   declared errors, a list of lists, a list whose items may be null, a type
-  inside itself), a linked entity has no `id: ID!`, a default value of a
+  inside itself), a linked entity has no non-null `id: ID!`, a root type
+  (`Query`, `Mutation`, `Subscription`) appears anywhere but the root (as a
+  field's type, a union member, or through an interface it implements), a default value of a
   `Date`, `DateTime` or `Decimal` isn't valid, a non-null field below
   the root takes arguments, or the schema has subscriptions. Then it runs
   pg-tenant-guard's wall check and refuses on any gap (`TenantWallError`).
+- **Handlers run only as root fields of their own kind:** resolvers are
+  attached to root fields only, and each one also checks that it sits
+  directly under its own root in a document of its own kind (a mutation
+  never runs in a query document), failing as a masked `internal` if not.
 - **Before a handler runs:** the caller needs `<service>:read` for a query
   or `<service>:write` for any mutation, and one of the operation's
   `@allow` roles. Roles the schema's `Role` enum doesn't declare are
@@ -122,7 +128,7 @@ otherwise. No message text is read.
 
 | Scalar | On the wire | Handler receives | Handler may return |
 | --- | --- | --- | --- |
-| `ID` | 26 lowercase Crockford base32 characters; uppercase accepted in | a UUID string | a UUID string (any case) |
+| `ID` | 26 lowercase Crockford base32 characters; ASCII uppercase accepted in, checked before any case folding | a UUID string | a UUID string (any case) |
 | `Date` | `YYYY-MM-DD` | that string | that string, or a JS `Date` at exactly midnight UTC (what postgres.js gives for a `date` column) |
 | `DateTime` | RFC 3339 with an offset in; always UTC (`Z`) out, fraction kept to the digit (up to 9), trailing zeros dropped | the UTC string | an RFC 3339 string with an offset, or a valid JS `Date` (millisecond precision) |
 | `Decimal` | a plain decimal string, no exponent; a leading `+` and leading zeros are dropped, `-0` becomes `0`, the scale is kept | the normalised string | a plain decimal string, or a `bigint`; never a JS `number` |

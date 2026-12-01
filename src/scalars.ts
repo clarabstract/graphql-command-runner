@@ -28,9 +28,11 @@ function refuse(message: string): never {
   throw new GraphQLError(message);
 }
 
-const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?([Zz]|[+-]\d{2}:\d{2})$/;
-const DECIMAL = /^([+-]?)(\d+)(?:\.(\d+))?$/;
+// ASCII only, checked on the raw text: classes are spelled out as [0-9],
+// with no `i` flag and no case folding before the match.
+const DATE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/;
+const DATE_TIME = /^([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,9}))?([Zz]|[+-][0-9]{2}:[0-9]{2})$/;
+const DECIMAL = /^([+-]?)([0-9]+)(?:\.([0-9]+))?$/;
 
 const pad = (n: number, width: number) => String(n).padStart(width, '0');
 
@@ -93,7 +95,7 @@ export function parseDateTimeText(text: string): string | undefined {
 export function parseDecimalText(text: string): string | undefined {
   const m = DECIMAL.exec(text);
   if (!m) return undefined;
-  const whole = m[2]!.replace(/^0+(?=\d)/, '');
+  const whole = m[2]!.replace(/^0+(?=[0-9])/, '');
   const fraction = m[3];
   const zero = /^0+$/.test(whole) && (fraction === undefined || /^0+$/.test(fraction));
   const sign = m[1] === '-' && !zero ? '-' : '';

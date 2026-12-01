@@ -81,7 +81,8 @@ function selectObject(
   const entity = isEntityType(walk.schema, type);
   if (entity && insideEntity) {
     const id = type.getFields()['id'];
-    if (!id || getNullableType(id.type).toString() !== 'ID') {
+    // A link is sent as its entity's ID, so the ID must always be there: `id: ID!`.
+    if (!id || !isNonNullType(id.type) || id.type.ofType !== walk.schema.getType('ID')) {
       return refuse(walk, path, `a link to ${type.name}, which has no id: ID! field`);
     }
     return '{ id }';

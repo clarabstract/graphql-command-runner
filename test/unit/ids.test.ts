@@ -49,6 +49,11 @@ describe('wire-form IDs', () => {
     ['a number', 12345],
     ['null', null],
     ['surrounding spaces', ` ${'0'.repeat(26)} `],
+    ['a trailing newline', `${'0'.repeat(26)}\n`],
+    ['the Kelvin sign, which lowercases to k', `${'0'.repeat(25)}K`],
+    ['a fullwidth digit', `０${'0'.repeat(25)}`],
+    ['an Arabic-Indic digit', `${'0'.repeat(25)}٣`],
+    ['a dotted capital I', `${'0'.repeat(25)}İ`],
   ];
   for (const [label, value] of malformed) {
     it(`refuses ${label}`, () => {
@@ -59,6 +64,8 @@ describe('wire-form IDs', () => {
 
   it("refuses to encode what isn't a UUID", () => {
     assert.equal(encodeId('not-a-uuid'), undefined);
+    assert.equal(encodeId(`${crypto.randomUUID().slice(0, 35)}０`), undefined);
+    assert.equal(encodeId(`${crypto.randomUUID()}\n`), undefined);
     assert.equal(encodeId(42), undefined);
   });
 });

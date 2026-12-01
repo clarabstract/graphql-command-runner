@@ -32,6 +32,7 @@ describe('the wire forms as text', () => {
       assert.equal(parseDateText(bad), undefined, bad);
     }
     assert.equal(parseDateText('2000-02-29'), '2000-02-29');
+    for (const bad of ['２026-12-01', '2026-12-0١', '2026-12-01\n', '2026‐12-01']) assert.equal(parseDateText(bad), undefined, JSON.stringify(bad));
   });
 
   it('DateTime: RFC 3339 with an offset, moved to UTC, fraction kept to the digit', () => {
@@ -54,6 +55,9 @@ describe('the wire forms as text', () => {
     ]) {
       assert.equal(parseDateTimeText(bad), undefined, bad);
     }
+    for (const bad of ['2026-12-01T09:30:00K', '2026-12-01İT09:30:00Z', '2026-12-01T09:30:0０Z', '2026-12-01T09:30:00.١Z', '2026-12-01T09:30:00Z\n', '2026-12-01T09:30:00−01:00']) {
+      assert.equal(parseDateTimeText(bad), undefined, JSON.stringify(bad));
+    }
   });
 
   it('Decimal: plain, no exponent, normalised without losing scale', () => {
@@ -62,7 +66,9 @@ describe('the wire forms as text', () => {
       ['123456789012345678901234567890.123456789012345678901234567890', '123456789012345678901234567890.123456789012345678901234567890'],
     ];
     for (const [given, expected] of cases) assert.equal(parseDecimalText(given), expected, given);
-    for (const bad of ['1e5', '1E-2', '.5', '5.', '1,5', 'NaN', 'Infinity', '', '--1', '0x10', ' 1']) assert.equal(parseDecimalText(bad), undefined, bad);
+    for (const bad of ['1e5', '1E-2', '.5', '5.', '1,5', 'NaN', 'Infinity', '', '--1', '0x10', ' 1', '1\n', '１', '1.٥', '−1', '¹']) {
+      assert.equal(parseDecimalText(bad), undefined, JSON.stringify(bad));
+    }
   });
 });
 

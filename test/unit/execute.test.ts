@@ -279,6 +279,33 @@ describe('the execute entry point', () => {
     assert.ok(logger.entries.every((e) => e.level === 'warn' || e.message.includes('without a usable caller')));
   });
 
+  it('refuses a caller whose IDs hold a non-ASCII character that case-folds to a valid one', async () => {
+    const { runner, transactions } = await setup();
+    const kelvin = (id: string) => `${id.slice(0, 25)}K`;
+    for (const caller of [{ ...member, tenantId: kelvin(member.tenantId) }, { ...member, userId: kelvin(member.userId) }]) {
+      const result = await runner.execute({ document: '{ notes { id } }', caller });
+      assert.equal(result.errors?.[0]?.extensions['code'], 'INTERNAL_SERVER_ERROR');
+    }
+    assert.equal(transactions.length, 0);
+  });
+
+  it('refuses an ID with a non-ASCII character as bad input, in arguments, variables, lists and input objects', async () => {
+    const { runner, transactions } = await setup();
+    const k = `${newWireId().slice(0, 25)}K`;
+    const cases: { document: string; variables?: Record<string, unknown> }[] = [
+      { document: `{ note(id: "${k}") { id } }` },
+      { document: 'query ($id: ID!) { note(id: $id) { id } }', variables: { id: k } },
+      { document: 'query ($ids: [ID!]!) { echoIds(ids: $ids) }', variables: { ids: [newWireId(), k] } },
+      { document: `{ echoIds(ids: [], pair: { first: "${k}" }) }` },
+      { document: 'query ($p: IdPair) { echoIds(ids: [], pair: $p) }', variables: { p: { first: newWireId(), second: k } } },
+    ];
+    for (const c of cases) {
+      const result = await runner.execute({ ...c, caller: member });
+      assert.equal(result.errors?.[0]?.extensions['code'], 'BAD_USER_INPUT', c.document);
+    }
+    assert.equal(transactions.length, 0);
+  });
+
   it('serves introspection without any transaction', async () => {
     const { runner, transactions } = await setup();
     const result = await runner.execute({ document: '{ __type(name: "Note") { name } }', caller: member });

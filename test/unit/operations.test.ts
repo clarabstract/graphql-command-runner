@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parse, validate } from 'graphql';
-import { createCommandRunner, loadTypeDefs, ServiceDefinitionError, type Handler } from '../../src/index.ts';
+import { createCommandRunner, loadTypeDefs, newWireId, ServiceDefinitionError, type Handler } from '../../src/index.ts';
 import { SCHEMA_FILES, handlers as notesHandlers } from '../fixtures/notes/service.ts';
 import { fakeSql, memoryLogger } from '../support/fake-sql.ts';
 
@@ -224,5 +224,108 @@ describe('refusing to start', () => {
 
   it('starts on a schema with nothing unsupported', async () => {
     await start(`${base} type Query { a: [Item!]! @allow(roles: [STAFF]) }`);
+  });
+});
+
+describe('handlers run only as root fields of their own kind', () => {
+  const caller = { userId: newWireId(), tenantId: newWireId(), roles: ['MEMBER'], scopes: ['svc:read', 'svc:write'] };
+  const rootsAsFields = `
+    enum Role { MEMBER ADMIN }
+    type Thing @spec(path: "entities.thing") { id: ID! name: String! }
+    type Query {
+      things: [Thing!]! @allow(roles: [MEMBER])
+      adminReport: String @allow(roles: [ADMIN])
+      ops: Mutation @allow(roles: [MEMBER])
+    }
+    type AddPayload { thing: Thing errors: [AddError!]! query: Query }
+    union AddError = NotFound
+    type Mutation {
+      addThing(name: String!): AddPayload! @effect(kind: WRITE) @allow(roles: [MEMBER])
+      wipe: Boolean @effect(kind: DESTRUCTIVE) @allow(roles: [MEMBER])
+    }`;
+
+  it('refuses a root type used as a field type, anywhere, naming the type and field', async () => {
+    const found = await problems(rootsAsFields);
+    assert.ok(found.includes('Query.ops returns the root type Mutation; operations are only reachable from the root'), found.join('\n'));
+    assert.ok(found.includes('AddPayload.query returns the root type Query; operations are only reachable from the root'), found.join('\n'));
+    const unreachable = await problems(`enum Role { MEMBER }
+      type Query { a: Int @allow(roles: [MEMBER]) }
+      type Mutation { m: Int @effect(kind: WRITE) @allow(roles: [MEMBER]) }
+      type Nowhere { back: [Mutation!] }`);
+    assert.ok(unreachable.includes('Nowhere.back returns the root type Mutation; operations are only reachable from the root'), unreachable.join('\n'));
+  });
+
+  it('refuses a root type as a union member or an interface implementer', async () => {
+    const found = await problems(`enum Role { MEMBER }
+      interface Node { a: Int }
+      type Query implements Node { a: Int @allow(roles: [MEMBER]) }
+      type Mutation { m: Int @effect(kind: WRITE) @allow(roles: [MEMBER]) }
+      union Either = Mutation | NotFound`);
+    assert.ok(found.includes('Either has the root type Mutation as a member; operations are only reachable from the root'), found.join('\n'));
+    assert.ok(found.includes('Query implements Node; a root type may not implement an interface'), found.join('\n'));
+  });
+
+  it('runs a resolver only when its field sits directly under the root of its own kind', async () => {
+    const sdl = `enum Role { MEMBER }
+      type Query { ping: String @allow(roles: [MEMBER]) }
+      type Mutation { wipe: Boolean @effect(kind: DESTRUCTIVE) @allow(roles: [MEMBER]) }`;
+    const calls: string[] = [];
+    const { sql, transactions } = fakeSql();
+    const logger = memoryLogger();
+    const runner = await createCommandRunner({
+      typeDefs: [framework, sdl],
+      handlers: { ping: () => (calls.push('ping'), 'p'), wipe: () => (calls.push('wipe'), true) },
+      sql,
+      serviceName: 'svc',
+      logger,
+    });
+    const wipe = runner.schema.getMutationType()!.getFields()['wipe']!;
+    const ping = runner.schema.getQueryType()!.getFields()['ping']!;
+    // Called directly, as graphql-js would if a schema ever let the field be reached another way.
+    const info = (operation: 'query' | 'mutation', parent: 'Query' | 'Mutation', nested: boolean) => ({
+      operation: { operation },
+      parentType: runner.schema.getType(parent),
+      path: nested ? { prev: { prev: undefined, key: 'outer' }, key: 'f' } : { prev: undefined, key: 'f' },
+    });
+    const context = runner.contextFor(caller);
+    const misplaced = [
+      [wipe, info('query', 'Mutation', false)],
+      [wipe, info('mutation', 'Query', false)],
+      [wipe, info('mutation', 'Mutation', true)],
+      [ping, info('mutation', 'Query', false)],
+      [ping, info('query', 'Query', true)],
+    ] as const;
+    for (const [field, i] of misplaced) {
+      await assert.rejects(Promise.resolve().then(() => field.resolve!(undefined, {}, context, i as never)), (e: Error) => e.message === 'Unexpected error.');
+    }
+    assert.deepEqual(calls, []);
+    assert.equal(transactions.length, 0);
+    assert.ok(logger.entries.some((e) => /outside its root/.test(e.message)));
+    assert.equal(await wipe.resolve!(undefined, {}, context, info('mutation', 'Mutation', false) as never), true);
+    assert.deepEqual(calls, ['wipe']);
+  });
+
+  it('attaches resolvers to root fields only', async () => {
+    const runner = await start(`enum Role { STAFF }
+      type Item @spec(path: "entities.item") { id: ID! title: String! }
+      type Query { a: [Item!]! @allow(roles: [STAFF]) }
+      type Mutation { m: Item @effect(kind: WRITE) @allow(roles: [STAFF]) }`);
+    const roots = new Set<unknown>([runner.schema.getQueryType(), runner.schema.getMutationType()]);
+    for (const type of Object.values(runner.schema.getTypeMap())) {
+      if (!('getFields' in type) || roots.has(type) || type.name.startsWith('__')) continue;
+      for (const f of Object.values((type as { getFields(): Record<string, { resolve?: unknown }> }).getFields())) {
+        assert.equal(f.resolve, undefined, `${type.name} has a resolver`);
+      }
+    }
+  });
+});
+
+describe('links', () => {
+  it('refuses a link to an entity whose id may be null', async () => {
+    const found = await problems(`enum Role { STAFF }
+      type A @spec(path: "entities.a") { id: ID! b: B! }
+      type B @spec(path: "entities.b") { id: ID name: String! }
+      type Query { a: A @allow(roles: [STAFF]) }`);
+    assert.ok(found.some((p) => /a link to B, which has no id: ID! field at a\.b/.test(p)), found.join('\n'));
   });
 });
