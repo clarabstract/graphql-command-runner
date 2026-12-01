@@ -3,7 +3,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TransactionSql } from 'postgres';
-import { declaredError, newId, notBuilt, type Handler } from '../../../src/index.ts';
+import { declaredError, newId, type Handler } from '../../../src/index.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const SCHEMA_FILES = [path.join(here, 'framework.graphql'), path.join(here, 'schema.graphql')];
@@ -97,5 +97,18 @@ export const handlers: Record<string, Handler> = {
     if (deleted.count === 0) return { id: null, errors: [declaredError('NotFound', { message: 'No note has that ID.' })] };
     return { id: args.id };
   },
-  archiveNote: notBuilt(),
+  async markNoteRead({ tx, args }) {
+    const [row] = await tx`select id from note where id = ${args.id}`;
+    if (!row) return { id: null, errors: [declaredError('NotFound', { message: 'No note has that ID.' })] };
+    return { id: args.id };
+  },
+  // Through Postgres and back: the date comes back as postgres.js's JS Date,
+  // the date-time as RFC 3339 text with microseconds, the decimal as numeric text.
+  async scalarValues({ tx, args }) {
+    const [row] = await tx`
+      select ${args.day ?? null}::date as day,
+             to_char(${args.at ?? null}::timestamptz at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at,
+             ${args.amount ?? null}::numeric as amount`;
+    return row ?? null;
+  },
 };

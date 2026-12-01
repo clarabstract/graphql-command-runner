@@ -1,6 +1,5 @@
 export {
   createCommandRunner,
-  notBuilt,
   declaredError,
   type CommandRunner,
   type CommandRunnerOptions,
@@ -8,9 +7,22 @@ export {
   type Handler,
   type HandlerContext,
   type Logger,
+  type OperationInfo,
 } from './runner.ts';
-export { loadTypeDefs, type OperationKind } from './schema.ts';
+export { loadTypeDefs, RESERVED_ARGUMENT_NAMES, type Effect, type OperationKind } from './schema.ts';
 export { CALLER_KEY, type Caller } from './caller.ts';
 export { decodeId, encodeId, isWireId, newId, newWireId } from './ids.ts';
-export { ERROR_CODES, MASKED_MESSAGE, ServiceDefinitionError, InvalidResultError } from './errors.ts';
+export { FRAMEWORK_SCALARS, parseDateText, parseDateTimeText, parseDecimalText } from './scalars.ts';
+export {
+  OUTCOME_CODES,
+  OUTCOMES,
+  NOT_FOUND_TYPENAME,
+  outcomeCode,
+  outcomeOf,
+  outcomeOfError,
+  outcomeOfDeclaredError,
+  type Outcome,
+  type Surface,
+} from './outcomes.ts';
+export { MASKED_MESSAGE, ServiceDefinitionError, InvalidResultError } from './errors.ts';
 export { TenantWallError, type WallGap } from 'pg-tenant-guard';

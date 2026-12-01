@@ -1,0 +1,225 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { parse, validate } from 'graphql';
+import { createCommandRunner, loadTypeDefs, ServiceDefinitionError, type Handler } from '../../src/index.ts';
+import { SCHEMA_FILES, handlers as notesHandlers } from '../fixtures/notes/service.ts';
+import { fakeSql, memoryLogger } from '../support/fake-sql.ts';
+
+const framework = await readFile(SCHEMA_FILES[0]!, 'utf8');
+const ROOM_BOOKING = 'C:/agents/skills/spec-service/references/example/room-booking-service/spec/schema.graphql';
+const WISHLIST = 'C:/agents/packages/media-wishlist-service/spec/schema.graphql';
+
+/** One no-op handler per root field of `sdl`. */
+function handlersFor(sdl: string): Record<string, Handler> {
+  const doc = parse(sdl);
+  const out: Record<string, Handler> = {};
+  for (const def of doc.definitions) {
+    if (def.kind === 'ObjectTypeDefinition' && (def.name.value === 'Query' || def.name.value === 'Mutation')) {
+      for (const f of def.fields ?? []) out[f.name.value] = () => null;
+    }
+  }
+  return out;
+}
+
+async function start(sdl: string) {
+  const { sql } = fakeSql();
+  return createCommandRunner({ typeDefs: [framework, sdl], handlers: handlersFor(sdl), sql, serviceName: 'svc', logger: memoryLogger() });
+}
+
+async function problems(sdl: string): Promise<readonly string[]> {
+  try {
+    await start(sdl);
+  } catch (error) {
+    assert.ok(error instanceof ServiceDefinitionError, String(error));
+    return error.problems;
+  }
+  assert.fail('the runner started');
+}
+
+/** A document with its whitespace collapsed, for comparing. */
+const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+describe('operations as plain data', () => {
+  it('lists each operation with its description, roles, effect, idempotence and response document', async () => {
+    const { sql } = fakeSql();
+    const runner = await createCommandRunner({ typeDefs: await loadTypeDefs(SCHEMA_FILES), handlers: notesHandlers, sql, serviceName: 'notes', logger: memoryLogger() });
+    const byName = Object.fromEntries(runner.operations.map((op) => [op.name, op]));
+    const { responseDocument, ...addNote } = byName['addNote']!;
+    assert.deepEqual(addNote, {
+      name: 'addNote',
+      kind: 'mutation',
+      description: 'Adds a note. Refused if the tenant already has a note with that body.',
+      allow: ['MEMBER'],
+      effect: 'WRITE',
+      idempotent: false,
+    });
+    assert.equal(typeof responseDocument, 'string');
+    assert.equal(byName['removeNote']!.effect, 'DESTRUCTIVE');
+    assert.equal(byName['markNoteRead']!.idempotent, true);
+    assert.deepEqual({ effect: byName['notes']!.effect, idempotent: byName['notes']!.idempotent, kind: byName['notes']!.kind }, { effect: null, idempotent: false, kind: 'query' });
+    assert.deepEqual(JSON.parse(JSON.stringify(runner.operations)), runner.operations, 'nothing but plain data');
+    assert.ok(Object.isFrozen(runner.operations) && Object.isFrozen(byName['addNote']));
+  });
+});
+
+describe('generated response documents', () => {
+  it('select scalars, enums and value types, entities in full, links as IDs, and declared errors with their type names', async () => {
+    const runner = await start(`
+      enum Role { STAFF }
+      enum Kind { A B }
+      type Money @spec(path: "value-types.money") { amount: Decimal! currency: String! }
+      type Room @spec(path: "entities.room") { id: ID! code: String! kind: Kind! price: Money rooms(first: Int): [Room!] }
+      type Booking @spec(path: "entities.booking") {
+        id: ID! room: Room! neighbours: [Room!]! price: Money! start: DateTime!
+      }
+      type BookingPage { items: [Booking!]! next: Cursor }
+      type Query {
+        bookings(day: Date!, first: Int = 10, after: Cursor): BookingPage! @allow(roles: [STAFF])
+        room(id: ID!): Room @allow(roles: [STAFF])
+        count: Int! @allow(roles: [STAFF])
+      }
+      type Mutation {
+        holdRoom(room: ID!, start: DateTime!): HoldRoomPayload! @effect(kind: WRITE) @allow(roles: [STAFF])
+      }
+      type HoldRoomPayload { booking: Booking errors: [HoldRoomError!]! }
+      union HoldRoomError = NotFound | SlotTaken
+      type SlotTaken implements Error @spec(path: "entities.booking.rules.no-overlap") { message: String! booking: Booking! }
+    `);
+    const doc = Object.fromEntries(runner.operations.map((op) => [op.name, flat(op.responseDocument)]));
+    assert.equal(
+      doc['bookings'],
+      flat(`query bookings($day: Date!, $first: Int, $after: Cursor) {
+        bookings(day: $day, first: $first, after: $after) {
+          items { id room { id } neighbours { id } price { amount currency } start }
+          next
+        }
+      }`),
+    );
+    assert.equal(doc['room'], flat('query room($id: ID!) { room(id: $id) { id code kind price { amount currency } } }'));
+    assert.equal(doc['count'], flat('query count { count }'));
+    assert.equal(
+      doc['holdRoom'],
+      flat(`mutation holdRoom($room: ID!, $start: DateTime!) {
+        holdRoom(room: $room, start: $start) {
+          booking { id room { id } neighbours { id } price { amount currency } start }
+          errors {
+            __typename
+            ... on NotFound { message }
+            ... on SlotTaken { message booking { id room { id } neighbours { id } price { amount currency } start } }
+          }
+        }
+      }`),
+    );
+    for (const op of runner.operations) assert.deepEqual(validate(runner.schema, parse(op.responseDocument)), [], op.name);
+  });
+
+  it('tells an entity from an error type that points into the same entity', async () => {
+    const runner = await start(`
+      enum Role { STAFF }
+      type Item @spec(path: "entities.item") { id: ID! title: String! }
+      type Taken implements Error @spec(path: "entities.item.identity") { message: String! item: Item! }
+      type Query { x: Int @allow(roles: [STAFF]) }
+      type Mutation { addItem(title: String!): AddItemPayload! @effect(kind: WRITE) @allow(roles: [STAFF]) }
+      type AddItemPayload { item: Item errors: [AddItemError!]! }
+      union AddItemError = Taken
+    `);
+    const doc = flat(runner.operations.find((op) => op.name === 'addItem')!.responseDocument);
+    assert.match(doc, /\.\.\. on Taken \{ message item \{ id title \} \}/);
+  });
+
+  it('works on the spec format example and on media-wishlist-service', async () => {
+    for (const file of [ROOM_BOOKING, WISHLIST]) {
+      const sdl = await readFile(file, 'utf8');
+      const runner = await start(sdl);
+      for (const op of runner.operations) assert.deepEqual(validate(runner.schema, parse(op.responseDocument)), [], `${file} ${op.name}`);
+      if (file === WISHLIST) {
+        const items = runner.operations.find((op) => op.name === 'items')!;
+        assert.equal(
+          flat(items.responseDocument),
+          flat('query items($statuses: [ItemStatus!], $first: Int, $after: Cursor) { items(statuses: $statuses, first: $first, after: $after) { items { id title kind status } next } }'),
+        );
+      } else {
+        const hold = flat(runner.operations.find((op) => op.name === 'holdRoom')!.responseDocument);
+        assert.match(hold, /booking \{ id room \{ id \} start end holder status \}/, 'a booking links its room by ID');
+      }
+    }
+  });
+});
+
+describe('refusing to start', () => {
+  const base = `enum Role { STAFF } type Item @spec(path: "entities.item") { id: ID! title: String! }`;
+
+  it('names each operation with a reserved argument name, and the argument, together with other problems', async () => {
+    const found = await problems(`${base}
+      type Query { items(tenant: ID): [Item!]! @allow(roles: [STAFF]) other: Int }
+      type Mutation {
+        addItem(title: String!, idempotencyKey: String): Item @effect(kind: WRITE) @allow(roles: [STAFF])
+      }`);
+    assert.ok(found.includes('items has an argument named tenant, which the framework reserves'), found.join('\n'));
+    assert.ok(found.includes('addItem has an argument named idempotencyKey, which the framework reserves'), found.join('\n'));
+    assert.ok(found.includes('other has no @allow, so no role may call it'), 'reported with the other problems at once');
+  });
+
+  it('refuses unsupported response shapes, naming the operation and the field', async () => {
+    const cases: [string, RegExp][] = [
+      ['type Query { a: [[Int!]!]! @allow(roles: [STAFF]) }', /^a's generated response would hold a list of lists at a,/],
+      ['type Query { a: [Int]! @allow(roles: [STAFF]) }', /^a's generated response would hold a list whose items may be null at a,/],
+      ['type W { xs: [String] } type Query { a: W @allow(roles: [STAFF]) }', /^a's .* a list whose items may be null at a\.xs,/],
+      ['union U = Item type W { u: U } type Query { a: W @allow(roles: [STAFF]) }', /^a's .* a union \(U\) at a\.u,/],
+      ['interface Named { title: String! } type Query { a: Named @allow(roles: [STAFF]) }', /^a's .* an interface \(Named\) at a,/],
+      ['type Query { a: Error @allow(roles: [STAFF]) }', /^a's .* an interface \(Error\) at a,/],
+      [
+        'type Query { x: Int @allow(roles: [STAFF]) } type Mutation { m: P! @effect(kind: WRITE) @allow(roles: [STAFF]) } type P { item: Item errors: [U]! } union U = NotFound',
+        /^m's .* a list whose items may be null at m\.errors,/,
+      ],
+      [
+        'type Query { x: Int @allow(roles: [STAFF]) } type Mutation { m: P! @effect(kind: WRITE) @allow(roles: [STAFF]) } type P { other: [U!]! } union U = NotFound',
+        /^m's .* a union \(U\) at m\.other,/,
+      ],
+      ['type W { w: W } type Query { a: W @allow(roles: [STAFF]) }', /^a's .* W inside itself at a\.w,/],
+    ];
+    for (const [sdl, expected] of cases) {
+      const found = await problems(`${base} ${sdl}`);
+      assert.ok(found.some((p) => expected.test(p)), `${sdl}\n${found.join('\n')}`);
+    }
+  });
+
+  it('refuses a union nested inside a declared error', async () => {
+    const found = await problems(`${base}
+      type Query { x: Int @allow(roles: [STAFF]) }
+      type Mutation { m: P! @effect(kind: WRITE) @allow(roles: [STAFF]) }
+      type P { item: Item errors: [E!]! }
+      union E = Bad
+      union V = Item
+      type Bad implements Error { message: String! v: V }`);
+    assert.ok(found.some((p) => /^m's .* a union \(V\) at m\.errors\(Bad\)\.v,/.test(p)), found.join('\n'));
+  });
+
+  it('refuses a linked entity with no ID to send', async () => {
+    const found = await problems(`enum Role { STAFF }
+      type A @spec(path: "entities.a") { id: ID! b: B! }
+      type B @spec(path: "entities.b") { name: String! }
+      type Query { a: A @allow(roles: [STAFF]) }`);
+    assert.ok(found.some((p) => /a link to B, which has no id: ID! field at a\.b/.test(p)), found.join('\n'));
+  });
+
+  it('refuses a mutation with no @effect, and a query with one', async () => {
+    const found = await problems(`${base}
+      type Query { a: Int @allow(roles: [STAFF]) @effect(kind: WRITE) }
+      type Mutation { m: Int @allow(roles: [STAFF]) }`);
+    assert.ok(found.includes("a is a query, so it can't have an @effect"), found.join('\n'));
+    assert.ok(found.includes('m is a mutation with no @effect'), found.join('\n'));
+  });
+
+  it('refuses a non-null field below the root that takes arguments', async () => {
+    const found = await problems(`${base}
+      type W { k: Int n(x: Int): Int! m(x: Int): Int }
+      type Query { a: W @allow(roles: [STAFF]) }`);
+    assert.deepEqual(found, ['W.n takes arguments and is non-null, but only operations can take arguments']);
+  });
+
+  it('starts on a schema with nothing unsupported', async () => {
+    await start(`${base} type Query { a: [Item!]! @allow(roles: [STAFF]) }`);
+  });
+});

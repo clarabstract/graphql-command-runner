@@ -1,4 +1,5 @@
 import { describe, it, beforeEach } from 'node:test';
+import { parse } from 'graphql';
 import assert from 'node:assert/strict';
 import { createCommandRunner, decodeId, encodeId, loadTypeDefs, newId, newWireId, type Caller, type Handler } from '../../src/index.ts';
 import { SCHEMA_FILES, handlers as realHandlers } from '../fixtures/notes/service.ts';
@@ -194,6 +195,20 @@ describe('IDs on the way in and out', () => {
     assert.match(inList.errors?.[0]?.message ?? '', /ids\[1\]/);
     const inObject = await runner.execute({ document: `{ echoIds(ids: [], pair: { first: "nope" }) }`, caller: member });
     assert.match(inObject.errors?.[0]?.message ?? '', /pair\.first/);
+    const viaVariables = await runner.execute({
+      document: 'query ($ids: [ID!]!, $pair: IdPair) { echoIds(ids: $ids, pair: $pair) }',
+      variables: { ids: [newWireId()], pair: { first: newWireId(), second: 'NOPE' } },
+      caller: member,
+    });
+    assert.equal(viaVariables.errors?.[0]?.extensions['code'], 'BAD_USER_INPUT');
+    assert.match(viaVariables.errors?.[0]?.message ?? '', /pair\.second/);
+    const listViaVariables = await runner.execute({
+      document: 'query ($ids: [ID!]!) { echoIds(ids: $ids) }',
+      variables: { ids: [newWireId().toUpperCase(), `${newWireId().slice(0, 25)}u`] },
+      caller: member,
+    });
+    assert.equal(listViaVariables.errors?.[0]?.extensions['code'], 'BAD_USER_INPUT');
+    assert.match(listViaVariables.errors?.[0]?.message ?? '', /ids\[1\]/);
     assert.equal(transactions.length, 0);
   });
 });
@@ -224,14 +239,23 @@ describe('the execute entry point', () => {
     assert.equal(result.errors?.[0]?.extensions['code'], 'BAD_USER_INPUT');
   });
 
-  it('refuses a stand-in operation as not built, after the role check and before any transaction', async () => {
-    const { runner, transactions } = await setup();
-    const id = newWireId();
-    const result = await runner.execute({ document: `mutation { archiveNote(id: "${id}") { id } }`, caller: member });
-    assert.equal(result.errors?.[0]?.extensions['code'], 'NOT_IMPLEMENTED');
-    const denied = await runner.execute({ document: `mutation { archiveNote(id: "${id}") { id } }`, caller: { ...member, roles: ['ADMIN'] } });
-    assert.equal(denied.errors?.[0]?.extensions['code'], 'PERMISSION_DENIED');
-    assert.equal(transactions.length, 0);
+  it('reports a document naming no operation among several as bad input', async () => {
+    const result = await runner.execute({ document: 'query a { notes { id } } query b { adminReport }', caller: member });
+    assert.equal(result.errors?.[0]?.extensions['code'], 'BAD_USER_INPUT');
+  });
+
+  it('runs a document it is handed already parsed, validating it first', async () => {
+    const ok = await runner.execute({ document: parse('{ adminReport }'), caller: { ...member, roles: ['ADMIN'] } });
+    assert.deepEqual(json(ok), { data: { adminReport: 'all good' } });
+    const invalid = await runner.execute({ document: parse('{ nope }'), caller: member });
+    assert.equal(invalid.errors?.[0]?.extensions['code'], 'BAD_USER_INPUT');
+  });
+
+  it('answers something that is not a document with a masked internal error, and logs it', async () => {
+    const { runner, logger } = await setup();
+    const result = await runner.execute({ document: { kind: 'Nope' } as never, caller: member });
+    assert.deepEqual(json(result), { errors: [{ message: 'Unexpected error.', extensions: { code: 'INTERNAL_SERVER_ERROR' } }] });
+    assert.ok(logger.entries.some((e) => e.level === 'error'));
   });
 
   it('fails closed, masked, when the context carries no usable caller', async () => {

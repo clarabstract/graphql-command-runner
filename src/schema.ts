@@ -4,11 +4,13 @@ import {
   concatAST,
   getDirectiveValues,
   getNamedType,
-  isAbstractType,
   isEnumType,
+  isNonNullType,
   isObjectType,
+  isUnionType,
   parse,
   validateSchema,
+  type GraphQLDirective,
   type GraphQLField,
   type GraphQLObjectType,
   type GraphQLSchema,
@@ -21,7 +23,7 @@ export async function loadTypeDefs(files: readonly string[]): Promise<string[]> 
 
 /** Parses the SDL sources, joins them and builds one schema, as the operation spec format says to. */
 export function buildServiceSchema(typeDefs: readonly string[]): { schema?: GraphQLSchema; problems: string[] } {
-  if (typeDefs.length === 0) return { problems: ['no schema was given'] };
+  if (!Array.isArray(typeDefs) || typeDefs.length === 0) return { problems: ['no schema was given'] };
   let schema: GraphQLSchema;
   try {
     schema = buildASTSchema(concatAST(typeDefs.map((sdl) => parse(sdl))));
@@ -35,25 +37,41 @@ export function buildServiceSchema(typeDefs: readonly string[]): { schema?: Grap
 
 export type OperationKind = 'query' | 'mutation';
 
+export type Effect = 'WRITE' | 'DESTRUCTIVE';
+
+/** The argument names the framework adds to operations itself, so a schema may not use them. */
+export const RESERVED_ARGUMENT_NAMES: readonly string[] = Object.freeze(['idempotencyKey', 'tenant']);
+
 export interface Operation {
   name: string;
   kind: OperationKind;
+  description: string | null;
   /** The roles `@allow` lets call it. */
   allow: readonly string[];
+  /** `@effect(kind:)`: null for a query. */
+  effect: Effect | null;
+  /** `@effect(idempotent:)`: false for a query. */
+  idempotent: boolean;
   field: GraphQLField<unknown, unknown>;
   /** Whether the result is a payload with a declared `errors` list. */
   declaresErrors: boolean;
 }
 
-function payloadDeclaresErrors(field: GraphQLField<unknown, unknown>, schema: GraphQLSchema): boolean {
-  const result = getNamedType(field.type);
-  if (!isObjectType(result)) return false;
-  const errors = result.getFields()['errors'];
-  if (!errors) return false;
+/** The `errors` field of a payload, when it is a non-null list of a union whose members all implement `Error`. */
+export function declaredErrorsField(type: GraphQLObjectType, schema: GraphQLSchema): GraphQLField<unknown, unknown> | undefined {
+  const errors = type.getFields()['errors'];
+  if (!errors) return undefined;
   const member = getNamedType(errors.type);
-  if (!isAbstractType(member)) return false;
+  if (!isUnionType(member)) return undefined;
   const errorInterface = schema.getType('Error');
-  return schema.getPossibleTypes(member).every((t) => t.getInterfaces().some((i) => i === errorInterface));
+  if (!errorInterface) return undefined;
+  const members = member.getTypes();
+  return members.length > 0 && members.every((t) => t.getInterfaces().includes(errorInterface as never)) ? errors : undefined;
+}
+
+function payloadDeclaresErrors(field: GraphQLField<unknown, unknown>, schema: GraphQLSchema): boolean {
+  const result = isNonNullType(field.type) ? field.type.ofType : field.type;
+  return isObjectType(result) && declaredErrorsField(result, schema) !== undefined;
 }
 
 /** The values of the schema's `Role` enum: the only roles a caller can hold for this service. */
@@ -62,12 +80,28 @@ export function declaredRoles(schema: GraphQLSchema): Set<string> {
   return new Set(isEnumType(role) ? role.getValues().map((v) => v.name) : []);
 }
 
+function directiveArgs<T>(
+  directive: GraphQLDirective | null | undefined,
+  field: GraphQLField<unknown, unknown>,
+  problems: string[],
+): T | undefined {
+  if (!directive || !field.astNode) return undefined;
+  try {
+    return getDirectiveValues(directive, field.astNode) as T | undefined;
+  } catch (error) {
+    problems.push(`${field.name} has an invalid @${directive.name}: ${(error as Error).message}`);
+    return undefined;
+  }
+}
+
 /** Every query and mutation, with what the runner needs from its directives, plus anything that stops it being served. */
 export function readOperations(schema: GraphQLSchema): { operations: Operation[]; problems: string[] } {
   const problems: string[] = [];
   const operations: Operation[] = [];
   const allowDirective = schema.getDirective('allow');
+  const effectDirective = schema.getDirective('effect');
   if (!allowDirective) problems.push('the schema declares no @allow directive; include framework.graphql');
+  if (!effectDirective) problems.push('the schema declares no @effect directive; include framework.graphql');
 
   const subscription = schema.getSubscriptionType();
   if (subscription) {
@@ -82,23 +116,55 @@ export function readOperations(schema: GraphQLSchema): { operations: Operation[]
     if (!root) continue;
     for (const field of Object.values(root.getFields())) {
       let allow: string[] = [];
-      if (allowDirective && field.astNode) {
-        let values: { roles?: string[] } | undefined;
-        try {
-          values = getDirectiveValues(allowDirective, field.astNode) as { roles?: string[] } | undefined;
-        } catch (error) {
-          problems.push(`${field.name} has an invalid @allow: ${(error as Error).message}`);
-          operations.push({ name: field.name, kind, allow, field, declaresErrors: payloadDeclaresErrors(field, schema) });
-          continue;
-        }
-        if (!values) problems.push(`${field.name} has no @allow, so no role may call it`);
-        else if (!values.roles || values.roles.length === 0) problems.push(`${field.name} allows no roles`);
-        else allow = values.roles;
-      } else if (allowDirective) {
+      const allowValues = directiveArgs<{ roles?: string[] }>(allowDirective, field, problems);
+      if (allowValues?.roles && allowValues.roles.length > 0) allow = allowValues.roles;
+      else if (allowValues) problems.push(`${field.name} allows no roles`);
+      else if (allowDirective && !problems.some((p) => p.startsWith(`${field.name} has an invalid @allow`))) {
         problems.push(`${field.name} has no @allow, so no role may call it`);
       }
-      operations.push({ name: field.name, kind, allow, field, declaresErrors: payloadDeclaresErrors(field, schema) });
+
+      const effectValues = directiveArgs<{ kind: Effect; idempotent: boolean }>(effectDirective, field, problems);
+      if (kind === 'query' && effectValues) problems.push(`${field.name} is a query, so it can't have an @effect`);
+      if (kind === 'mutation' && effectDirective && !effectValues && !problems.some((p) => p.startsWith(`${field.name} has an invalid @effect`))) {
+        problems.push(`${field.name} is a mutation with no @effect`);
+      }
+
+      for (const arg of field.args) {
+        if (RESERVED_ARGUMENT_NAMES.includes(arg.name)) {
+          problems.push(`${field.name} has an argument named ${arg.name}, which the framework reserves`);
+        }
+      }
+
+      operations.push({
+        name: field.name,
+        kind,
+        description: field.description ?? null,
+        allow,
+        effect: kind === 'mutation' ? (effectValues?.kind ?? null) : null,
+        idempotent: kind === 'mutation' ? (effectValues?.idempotent ?? false) : false,
+        field,
+        declaresErrors: payloadDeclaresErrors(field, schema),
+      });
     }
   }
+  problems.push(...unservableFields(schema));
   return { operations, problems };
+}
+
+/**
+ * Non-null fields below the root that take arguments. The runner resolves
+ * only root fields, so such a field could only ever fail.
+ */
+function unservableFields(schema: GraphQLSchema): string[] {
+  const roots = new Set([schema.getQueryType(), schema.getMutationType(), schema.getSubscriptionType()]);
+  const problems: string[] = [];
+  for (const type of Object.values(schema.getTypeMap())) {
+    if (!isObjectType(type) || roots.has(type) || type.name.startsWith('__')) continue;
+    for (const field of Object.values(type.getFields())) {
+      if (field.args.length > 0 && isNonNullType(field.type)) {
+        problems.push(`${type.name}.${field.name} takes arguments and is non-null, but only operations can take arguments`);
+      }
+    }
+  }
+  return problems;
 }

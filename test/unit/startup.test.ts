@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { createCommandRunner, loadTypeDefs, notBuilt, ServiceDefinitionError, TenantWallError } from '../../src/index.ts';
+import { createCommandRunner, loadTypeDefs, ServiceDefinitionError, TenantWallError } from '../../src/index.ts';
 import { SCHEMA_FILES, handlers } from '../fixtures/notes/service.ts';
 import { fakeSql, memoryLogger } from '../support/fake-sql.ts';
 
@@ -29,7 +29,7 @@ describe('createCommandRunner refuses to start', () => {
     const logger = memoryLogger();
     const runner = await createCommandRunner({ typeDefs: await loadTypeDefs(SCHEMA_FILES), handlers, sql, serviceName: 'notes', logger });
     assert.ok(runner.operations.some((op) => op.name === 'addNote' && op.kind === 'mutation'));
-    assert.ok(logger.entries.some((e) => e.level === 'warn' && e.message.includes('archiveNote')), 'stand-ins are named at startup');
+    assert.deepEqual(logger.entries, []);
   });
 
   it('naming every operation that has no handler, and every handler with no operation, at once', async () => {
@@ -91,17 +91,6 @@ describe('createCommandRunner refuses to start', () => {
       const problems = await refusal({ serviceName });
       assert.ok(problems.some((p) => p.startsWith('serviceName')));
     }
-  });
-
-  it('when a stand-in is the only thing missing a real handler, it still counts as a handler', async () => {
-    const { sql } = fakeSql();
-    await createCommandRunner({
-      typeDefs: await loadTypeDefs(SCHEMA_FILES),
-      handlers: Object.fromEntries(Object.keys(handlers).map((k) => [k, notBuilt()])),
-      sql,
-      serviceName: 'notes',
-      logger: memoryLogger(),
-    });
   });
 
   it('when the database login can see past the wall', async () => {

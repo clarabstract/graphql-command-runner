@@ -3,7 +3,7 @@
 ![AI-DECLARATION: auto](https://img.shields.io/badge/䷼%20AI--DECLARATION-auto-ede9fe?labelColor=ede9fe)
 
 > **Status: vibecoded, not reviewed.** Written by Claude, an AI coding agent,
-> in one unattended session from a brief; no human has read the code. It has
+> in unattended sessions from a brief; no human has read the code. It has
 > unit tests and tests against a real PostgreSQL 18, but treat it as
 > unaudited. Details in [AI-DECLARATION.md](AI-DECLARATION.md).
 
@@ -11,13 +11,15 @@ The core of the framework runtime. It loads a service's GraphQL schema with
 the framework's declarations, matches one handler to each query and
 mutation, and runs each operation in one tenant-scoped Postgres transaction
 (through [pg-tenant-guard](../pg-tenant-guard)), read-only for a query. It
-speaks no protocol: every surface calls its one `execute`, and a GraphQL
-server serves its `schema`, whose resolvers do the same work.
+speaks no protocol and reads no HTTP: every surface calls its one `execute`,
+and it hands the surfaces what they need as plain data: each operation's
+description, roles, effect and generated response document, and the table
+of each outcome's code on each surface.
 
 ## Usage
 
 ```ts
-import { createCommandRunner, loadTypeDefs, declaredError, newId, notBuilt } from 'graphql-command-runner';
+import { createCommandRunner, loadTypeDefs, declaredError, newId } from 'graphql-command-runner';
 
 const runner = await createCommandRunner({
   typeDefs: await loadTypeDefs(['spec/schema.graphql', 'spec/framework.graphql']),
@@ -32,48 +34,129 @@ const runner = await createCommandRunner({
       const [existing] = await tx`select id, title, kind, status from item where title = ${args.title}`;
       return { item: null, errors: [declaredError('TitleTaken', { message: '…', item: toItem(existing) })] };
     },
-    items: notBuilt(),
-    // …one entry per operation
+    // …exactly one entry per operation
   },
 });
 
-const result = await runner.execute({ document, variables, caller });
+const result = await runner.execute({ document, variables, operationName, caller });
 ```
 
 `caller` is what `authenticate` returns: `{ userId, tenantId, roles, scopes }`,
-with IDs in wire form. A GraphQL server puts it in the GraphQL context as
-`caller` (`CALLER_KEY`).
+with IDs in wire form. `document` is text or an already parsed
+`DocumentNode`; either way it is validated against `runner.schema`.
+
+## Exports
+
+| Name | What it is |
+| --- | --- |
+| `createCommandRunner(options)` | Resolves to `{ schema, operations, contextFor, execute }`, or rejects with `ServiceDefinitionError` / `TenantWallError` |
+| `execute({ document, variables?, operationName?, caller })` | The one in-process path. Resolves to a GraphQL `ExecutionResult`; never rejects |
+| `operations` | Frozen plain data, one entry per operation: `name`, `kind` (`'query' \| 'mutation'`), `description`, `allow`, `effect` (`'WRITE' \| 'DESTRUCTIVE' \| null`), `idempotent`, `responseDocument` |
+| `OUTCOME_CODES`, `outcomeCode(outcome, surface)` | The framework's code table, below |
+| `outcomeOf(result, operationName)`, `outcomeOfError(error)`, `outcomeOfDeclaredError(error)` | Which outcome a result, an error or a declared error is |
+| `declaredError(typename, fields)` | Builds an entry for a payload's `errors` list |
+| `decodeId`, `encodeId`, `isWireId`, `newId`, `newWireId` | IDs: UUIDv7 inside, 26 lowercase Crockford base32 characters on the wire |
+| `parseDateText`, `parseDateTimeText`, `parseDecimalText` | The wire forms of the framework scalars, for surfaces that need them |
+| `RESERVED_ARGUMENT_NAMES` | `idempotencyKey`, `tenant` |
+| `CALLER_KEY`, `contextFor(caller)` | The GraphQL context that carries the caller, for a server that calls graphql-js on `schema` itself |
+| `MASKED_MESSAGE` | `Unexpected error.` |
+
+## Outcomes and their codes
+
+| Outcome | graphql | connect | rest | jsonrpc | mcp |
+| --- | --- | --- | --- | --- | --- |
+| `notFound` | `NOT_FOUND` | `not_found` | 404 | -32004 | `isError` |
+| `declaredError` | `FAILED_PRECONDITION` | `failed_precondition` | 409 | -32009 | `isError` |
+| `badInput` | `BAD_USER_INPUT` | `invalid_argument` | 400 | -32602 | `isError` |
+| `unauthenticated` | `UNAUTHENTICATED` | `unauthenticated` | 401 | 401 | 401 |
+| `notAllowed` | `PERMISSION_DENIED` | `permission_denied` | 403 | -32003 | `isError` |
+| `internal` | `INTERNAL_SERVER_ERROR` | `internal` | 500 | -32603 | `isError` |
+
+On GraphQL, declared errors (`NotFound` and the rest) stay in the
+payload's `errors` list with their `__typename` and fields; their GraphQL
+codes are only for use outside a payload. The runner itself raises only
+`notAllowed`, `badInput` and `internal`; `unauthenticated` belongs to the
+surfaces' token check.
+
+**Telling outcomes apart:** every error in a result from `execute` carries
+one of the table's GraphQL codes in `extensions.code`, and nothing else
+does, so `outcomeOfError` reads it back. For a result of an operation's
+generated response document, `outcomeOf(result, name)` gives the outcome,
+or `undefined` for success: an error outside the payload wins; a null
+result (a query for one record that found nothing in the tenant) is
+`notFound`; otherwise the first entry of the payload's `errors` list is
+`notFound` when its `__typename` is `NotFound` and `declaredError`
+otherwise. No message text is read.
 
 ## What it does
 
-- **Refuses to start** (`ServiceDefinitionError`, every problem listed) when
-  an operation has no handler, a handler has no operation, an operation has
-  no `@allow` or allows no roles, `@allow` names an undeclared role, or the
-  schema has subscriptions. Then it runs pg-tenant-guard's wall check and
-  refuses on any gap (`TenantWallError`).
-- **Before a handler runs:** the caller needs `<service>:read` for a query or
-  `<service>:write` for a mutation, and one of the operation's `@allow`
-  roles. Roles the schema's `Role` enum doesn't declare are ignored. A
-  refusal is a GraphQL error with `extensions.code: "PERMISSION_DENIED"`, and
-  no transaction opens.
-- **IDs:** handlers see UUIDs. Wire IDs are 26 lowercase Crockford base32
-  characters; uppercase is accepted, anything else is `BAD_USER_INPUT`
-  before any transaction. `newId()` makes UUIDv7s that sort in creation order.
+- **Refuses to start** (`ServiceDefinitionError`, every problem listed at
+  once) when operations and handlers don't match one to one (each mismatch
+  named), a handler isn't a function, an operation has no `@allow` or
+  allows no roles, `@allow` names an undeclared role, a mutation has no
+  `@effect` or a query has one, an operation has an argument named
+  `idempotencyKey` or `tenant`, a generated response would hold a shape not
+  every surface can carry (a union or interface other than the payload's
+  declared errors, a list of lists, a list whose items may be null, a type
+  inside itself), a linked entity has no `id: ID!`, a default value of a
+  `Date`, `DateTime` or `Decimal` isn't valid, a non-null field below
+  the root takes arguments, or the schema has subscriptions. Then it runs
+  pg-tenant-guard's wall check and refuses on any gap (`TenantWallError`).
+- **Before a handler runs:** the caller needs `<service>:read` for a query
+  or `<service>:write` for any mutation, and one of the operation's
+  `@allow` roles. Roles the schema's `Role` enum doesn't declare are
+  dropped, and only the declared ones reach the transaction and the handler.
+  A refusal is `PERMISSION_DENIED`, and no transaction opens.
+- **One transaction per operation:** the tenant, user and declared roles
+  are set transaction-locally, so nothing carries over to the next
+  transaction on the connection. A query's transaction is read-only.
 - **Results** are checked against the schema inside the transaction, so a
   result that can't be sent rolls back instead of committing.
 - **Declared errors:** a payload whose `errors` list isn't empty is returned
   as it is, and the operation's writes are rolled back.
-- **Anything else a handler throws** is rolled back, logged with its cause
-  (SQL error code, constraint and so on) and returned as
-  `Unexpected error.` with `INTERNAL_SERVER_ERROR`, the same as Yoga's masking.
-- `notBuilt()` stands in for an operation that isn't written yet: it counts
-  for the one-to-one match, is named in a startup warning, and answers
-  `NOT_IMPLEMENTED` after the role and scope checks.
+- **Anything else** a handler throws, or a result with no wire form, is
+  rolled back, logged with its cause (stack, SQL error code, constraint,
+  query) and returned as `Unexpected error.` with `INTERNAL_SERVER_ERROR`.
 
-Not built yet: the generated response for each operation, refusing response
-shapes not every surface can carry, the wire forms of `Date`, `DateTime`,
-`Decimal` and `Cursor` (they pass through unchecked), the per-surface code
-table beyond GraphQL, and fields with arguments below the root.
+## Wire forms, and what a handler sees
+
+| Scalar | On the wire | Handler receives | Handler may return |
+| --- | --- | --- | --- |
+| `ID` | 26 lowercase Crockford base32 characters; uppercase accepted in | a UUID string | a UUID string (any case) |
+| `Date` | `YYYY-MM-DD` | that string | that string, or a JS `Date` at exactly midnight UTC (what postgres.js gives for a `date` column) |
+| `DateTime` | RFC 3339 with an offset in; always UTC (`Z`) out, fraction kept to the digit (up to 9), trailing zeros dropped | the UTC string | an RFC 3339 string with an offset, or a valid JS `Date` (millisecond precision) |
+| `Decimal` | a plain decimal string, no exponent; a leading `+` and leading zeros are dropped, `-0` becomes `0`, the scale is kept | the normalised string | a plain decimal string, or a `bigint`; never a JS `number` |
+| `Cursor` | a string | the string | a string |
+
+Inputs must be strings, in variables and in document literals alike: an Int
+or Float literal or a JSON number for a `Decimal` is bad input, as is
+anything malformed, wherever it sits (an argument, an input object, a
+list). Malformed `Date`, `DateTime` and `Decimal` values are refused while
+the variables are read, before any role check; malformed IDs are refused
+after the role check, with the path (`pair.first`, `ids[1]`). Either way it
+is `BAD_USER_INPUT` and no transaction opens. Year 0000 and leap seconds
+aren't accepted. To keep microseconds from a `timestamptz`, select it as
+RFC 3339 text rather than letting postgres.js make a JS `Date`.
+
+## The generated response
+
+One rule, from the schema alone, picks the fields every surface but GraphQL
+returns:
+
+- scalars and enums are included, and so are object types that aren't
+  entities (value types, payloads, pages, error types), in full;
+- an entity is an object type with `@spec(path: "entities.<entity>")`, as
+  the operation spec format writes it. One the operation returns, directly
+  or inside its payload, page or error, is included in full;
+- inside an entity, a link to another entity is selected as `{ id }`, and a
+  list of links as a list of `{ id }`;
+- fields that take arguments are left out;
+- the payload's declared errors come with `__typename` and each member
+  type's fields.
+
+Each document is named after its operation and declares one variable per
+argument, with the argument's name and type (nullable when the argument has
+a default), so a surface passes the operation's arguments as `variables`.
 
 ## Tests
 
@@ -85,8 +168,11 @@ npm run test:unit
 
 Build `pg-tenant-guard` first. Its `file:` link is a symlink, so a rebuild
 there is picked up at once. The database tests start one embedded
-PostgreSQL 18 cluster per run and give each test file its own database;
-they need Node 24 or later for `--test-global-setup`.
+PostgreSQL 18 cluster per run, give each test file its own database, and
+stop the cluster with `pg_ctl` at the end. They need Node 24 or later for
+`--test-global-setup`. The response document tests also read the spec
+format's example schema and media-wishlist-service's schema from their
+places under `C:\agents`.
 
 ## Design notes
 
@@ -96,7 +182,6 @@ In the ideas vault (`C:\agents\ideas`):
 - `framework/how-it-works/defining-operations.md` and `core-concepts.md`
 - `framework/how-it-works/auth.md`: "One function, each adapter's own hook"
 - `framework/how-it-works/storage.md`: "IDs"
-- `framework/packages/graphql-operation-spec.md`
 
-The plan is `C:\agents\solutions\framework-runtime\spec\solution-spec.draft.yaml`,
-component `graphql-command-runner`.
+The plan is `C:\agents\solutions\framework-runtime\spec\solution-spec.yaml`,
+component `graphql-command-runner`. Not built yet: idempotency keys.

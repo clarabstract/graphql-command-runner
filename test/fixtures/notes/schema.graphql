@@ -17,7 +17,7 @@ enum NoteColour {
   BLUE
 }
 
-type Note {
+type Note @spec(path: "entities.note") {
   id: ID!
   body: String!
   colour: NoteColour!
@@ -49,6 +49,22 @@ type Query {
 
   """Takes a list of IDs and an input object holding IDs, and echoes them as the handler saw them."""
   echoIds(ids: [ID!]!, pair: IdPair): [String!]! @allow(roles: [MEMBER])
+
+  """Takes the framework's date, date-time and decimal scalars, alone and in a list of input objects, and returns them."""
+  scalarValues(day: Date, at: DateTime, amount: Decimal, many: [AmountsInput!]): Amounts @allow(roles: [MEMBER])
+}
+
+"""A value type holding one of each framework scalar."""
+type Amounts @spec(path: "value-types.amounts") {
+  day: Date
+  at: DateTime
+  amount: Decimal
+}
+
+input AmountsInput @spec(path: "value-types.amounts") {
+  day: Date
+  at: DateTime
+  amount: Decimal
 }
 
 input IdPair {
@@ -87,9 +103,9 @@ type Mutation {
     @effect(kind: DESTRUCTIVE)
     @allow(roles: [MEMBER, ADMIN])
 
-  """Exists in the schema but isn't built."""
-  archiveNote(id: ID!): RemoveNotePayload!
-    @effect(kind: DESTRUCTIVE)
+  """Marks a note read. Repeating it changes nothing further."""
+  markNoteRead(id: ID!): RemoveNotePayload!
+    @effect(kind: WRITE, idempotent: true)
     @allow(roles: [MEMBER])
 }
 

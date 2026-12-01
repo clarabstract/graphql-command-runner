@@ -150,6 +150,49 @@ describe('the runner against Postgres', () => {
     });
   });
 
+  it('leaves nothing of the caller on the connection once the transaction ends', async () => {
+    const single = db.connect(ROLES.service, { max: 1 });
+    const oneConnection = await createCommandRunner({ typeDefs, handlers, sql: single, serviceName: 'notes', logger });
+    const inside = await oneConnection.execute({ document: '{ transactionSettings { tenantId } }', caller: alice });
+    assert.equal(json(inside.data).transactionSettings.tenantId, decodeId(alice.tenantId));
+    const [after] = await single`
+      select coalesce(current_setting('app.tenant_id', true), '') t, coalesce(current_setting('app.user_id', true), '') u,
+             coalesce(current_setting('app.roles', true), '') r`;
+    assert.deepEqual({ ...after }, { t: '', u: '', r: '' });
+    const bobs = await oneConnection.execute({ document: '{ notes { body } }', caller: bob });
+    assert.ok(!json(bobs.data).notes.some((n: { body: string }) => n.body === 'eggs'), "the next caller on the connection doesn't see the last one's rows");
+  });
+
+  it('runs the generated response document for an operation', async () => {
+    const doc = runner.operations.find((op) => op.name === 'addNote')!.responseDocument;
+    const result = await runner.execute({ document: doc, variables: { body: 'generated', colour: 'RED' }, caller: alice });
+    const payload = json(result.data).addNote;
+    assert.deepEqual(Object.keys(payload.note).sort(), ['authorId', 'body', 'colour', 'id']);
+    assert.deepEqual(payload.errors, []);
+    const again = await runner.execute({ document: doc, variables: { body: 'generated', colour: 'RED' }, caller: alice });
+    assert.deepEqual(Object.keys(json(again.data).addNote.errors[0]).sort(), ['__typename', 'message', 'note']);
+  });
+
+  it("answers NotFound for another tenant's note on an idempotent mutation", async () => {
+    const milk = json((await runner.execute({ document: '{ notes { id body } }', caller: alice })).data).notes[0];
+    const result = await runner.execute({ document: `mutation { markNoteRead(id: "${milk.id}") { id errors { __typename } } }`, caller: bob });
+    assert.deepEqual(json(result.data), { markNoteRead: { id: null, errors: [{ __typename: 'NotFound' }] } });
+  });
+
+  it('carries dates, date-times and decimals through Postgres and back in their wire forms', async () => {
+    const result = await runner.execute({
+      document: 'query ($d: Date, $t: DateTime, $n: Decimal) { scalarValues(day: $d, at: $t, amount: $n) { day at amount } }',
+      variables: { d: '2024-02-29', t: '2026-12-01T09:30:00.123456+01:00', n: '-000123456789012345678901234567890.1234567890' },
+      caller: alice,
+    });
+    assert.equal(result.errors, undefined);
+    assert.deepEqual(json(result.data).scalarValues, {
+      day: '2024-02-29',
+      at: '2026-12-01T08:30:00.123456Z',
+      amount: '-123456789012345678901234567890.1234567890',
+    });
+  });
+
   it('gives new notes IDs that sort in the order they were added', async () => {
     const tenant: Caller = { ...alice, tenantId: newWireId() };
     for (const body of ['1', '2', '3', '4', '5', '6']) await add(tenant, body);
