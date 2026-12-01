@@ -1,14 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { parse, validate } from 'graphql';
 import { createCommandRunner, loadTypeDefs, ServiceDefinitionError, type Handler } from '../../src/index.ts';
 import { SCHEMA_FILES, handlers as notesHandlers } from '../fixtures/notes/service.ts';
 import { fakeSql, memoryLogger } from '../support/fake-sql.ts';
 
 const framework = await readFile(SCHEMA_FILES[0]!, 'utf8');
-const ROOM_BOOKING = 'C:/agents/skills/spec-service/references/example/room-booking-service/spec/schema.graphql';
-const WISHLIST = 'C:/agents/packages/media-wishlist-service/spec/schema.graphql';
+// Copies of the spec format's example schema and media-wishlist-service's schema.
+const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}/schema.graphql`, import.meta.url));
+const ROOM_BOOKING = fixture('room-booking');
+const WISHLIST = fixture('media-wishlist');
 
 /** One no-op handler per root field of `sdl`. */
 function handlersFor(sdl: string): Record<string, Handler> {

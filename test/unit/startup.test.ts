@@ -94,10 +94,7 @@ describe('createCommandRunner refuses to start', () => {
   });
 
   it('when the database login can see past the wall', async () => {
-    const { sql } = fakeSql();
-    (sql as unknown as { unsafe: () => Promise<unknown[]> }).unsafe = async () => [
-      { check_name: 'login_bypasses_rls', object: 'service', detail: null },
-    ];
+    const { sql } = fakeSql({ wallGaps: [{ check_name: 'login_bypasses_rls', object: 'service', detail: null }] });
     await assert.rejects(
       createCommandRunner({ typeDefs: await loadTypeDefs(SCHEMA_FILES), handlers, sql, serviceName: 'notes', logger: memoryLogger() }),
       (error: unknown) => error instanceof TenantWallError && error.message.includes('BYPASSRLS'),

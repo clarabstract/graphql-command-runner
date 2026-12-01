@@ -4,6 +4,7 @@ import type { Sql } from 'postgres';
 import {
   createCommandRunner,
   decodeId,
+  newId,
   loadTypeDefs,
   newWireId,
   TenantWallError,
@@ -161,6 +162,42 @@ describe('the runner against Postgres', () => {
     assert.deepEqual({ ...after }, { t: '', u: '', r: '' });
     const bobs = await oneConnection.execute({ document: '{ notes { body } }', caller: bob });
     assert.ok(!json(bobs.data).notes.some((n: { body: string }) => n.body === 'eggs'), "the next caller on the connection doesn't see the last one's rows");
+  });
+
+  it('masks and rolls back an operation whose handler moves the tenant or leaves a temporary table, and logs why', async () => {
+    const other = newWireId();
+    const guarded = await createCommandRunner({
+      typeDefs,
+      sql,
+      serviceName: 'notes',
+      logger,
+      handlers: {
+        ...handlers,
+        async addNote({ tx, args }) {
+          await tx`insert into note (id, body, colour) values (${newId()}, ${args.body}, 'red')`;
+          await tx`select set_config('app.tenant_id', ${decodeId(other)!}, true)`;
+          return { note: null };
+        },
+        async addNoteTwice({ tx, args }) {
+          await tx`insert into note (id, body, colour) values (${newId()}, ${args.body}, 'red')`;
+          await tx`create temporary table carried (body text) on commit drop`;
+          return { note: null };
+        },
+      },
+    });
+    const cases = [
+      ['addNote', 'moved tenant', 'mutation { addNote(body: "moved tenant", colour: RED) { note { id } } }'],
+      ['addNoteTwice', 'temp table', 'mutation { addNoteTwice(body: "temp table") { note { id } } }'],
+    ] as const;
+    for (const [name, body, document] of cases) {
+      const before = logger.entries.length;
+      const result = await guarded.execute({ document, caller: alice });
+      assert.equal(result.errors?.[0]?.message, 'Unexpected error.', name);
+      assert.equal(result.errors?.[0]?.extensions['code'], 'INTERNAL_SERVER_ERROR', name);
+      assert.equal(await stored(body), 0, name);
+      const entry = logger.entries.slice(before).find((e) => e.message === `${name} failed`);
+      assert.equal((entry?.details?.['error'] as Record<string, unknown>)['name'], 'TenantTransactionError', name);
+    }
   });
 
   it('runs the generated response document for an operation', async () => {

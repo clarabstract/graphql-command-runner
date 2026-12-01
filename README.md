@@ -170,9 +170,12 @@ Build `pg-tenant-guard` first. Its `file:` link is a symlink, so a rebuild
 there is picked up at once. The database tests start one embedded
 PostgreSQL 18 cluster per run, give each test file its own database, and
 stop the cluster with `pg_ctl` at the end. They need Node 24 or later for
-`--test-global-setup`. The response document tests also read the spec
-format's example schema and media-wishlist-service's schema from their
-places under `C:\agents`.
+`--test-global-setup`. `test/fixtures` holds copies of the spec format's
+example schema (room booking) and media-wishlist-service's schema, which
+the response document tests run on; refresh them by hand when those change.
+The unit tests' stand-in for postgres.js (`test/support/fake-sql.ts`)
+answers pg-tenant-guard's own scope and wall queries, so a change to those
+queries in the guard needs a matching change there.
 
 ## Design notes
 

@@ -1,0 +1,232 @@
+# format: https://github.com/clarabstract/spec-service/blob/v0.2/references/operation-spec-format.md
+
+"""
+Keeps the single wishlist of named movies, show seasons and games,
+with the status of each. Names are saved exactly as given: it does
+not confirm that a title exists, apply or check naming rules, or
+obtain any item.
+"""
+schema
+  @spec(
+    serves: [
+      "media-wishlist:requirements.access.separate-roles"
+      "media-wishlist:requirements.manage.both-clients"
+    ]
+  ) {
+  query: Query
+  mutation: Mutation
+}
+
+enum Role {
+  """
+  The chat skill, from either chat client. It adds, lists and
+  removes items.
+  """
+  CHAT
+  """
+  A service or script that obtains items. It lists items by status
+  and records how obtaining each one is going.
+  """
+  SCRIPT
+}
+
+enum ItemKind @spec(path: "entities.item.properties.kind") {
+  MOVIE
+  SHOW
+  GAME
+}
+
+enum ItemStatus @spec(path: "entities.item.lifecycles.status") {
+  NEW
+  SEARCHING
+  OBTAINING
+  OBTAINED
+}
+
+type Item @spec(path: "entities.item") {
+  id: ID!
+  title: String!
+  kind: ItemKind!
+  status: ItemStatus!
+}
+
+type ItemPage {
+  items: [Item!]!
+  next: Cursor
+}
+
+type Query {
+  """
+  Lists wishlist items with their kinds and statuses: every item,
+  or only those in the statuses asked for and no others.
+  """
+  items(
+    statuses: [ItemStatus!]
+    first: Int
+    after: Cursor
+  ): ItemPage!
+    @allow(roles: [CHAT, SCRIPT])
+    @spec(
+      serves: [
+        "media-wishlist:requirements.manage.list"
+        "media-wishlist:requirements.fetch.by-status"
+        "media-wishlist:requirements.add.record-kind"
+        "media-wishlist:requirements.integrations.add-from-chat"
+        "media-wishlist:requirements.integrations.script-processes-new-items"
+      ]
+    )
+}
+
+type Mutation {
+  """
+  Saves an item under its title, marked new. If an item with exactly
+  that title is already on the list, nothing changes and the
+  existing item comes back with its status.
+  """
+  addItem(title: String!, kind: ItemKind!): AddItemPayload!
+    @effect(kind: WRITE)
+    @allow(roles: [CHAT])
+    @spec(
+      creates: ["entities.item"]
+      enforces: ["entities.item.identity"]
+      serves: [
+        "media-wishlist:requirements.dedupe.unique-name"
+        "media-wishlist:requirements.dedupe.report-existing"
+        "media-wishlist:requirements.add.record-kind"
+        "media-wishlist:requirements.status.mark"
+        "media-wishlist:requirements.integrations.add-from-chat"
+      ]
+    )
+
+  """
+  Removes an item, whatever its status. Its title is free again, so
+  it can be added again as new.
+  """
+  removeItem(id: ID!): RemoveItemPayload!
+    @effect(kind: DESTRUCTIVE)
+    @allow(roles: [CHAT])
+    @spec(
+      removes: ["entities.item"]
+      serves: [
+        "media-wishlist:requirements.manage.remove"
+        "media-wishlist:requirements.dedupe.unique-name"
+        "media-wishlist:requirements.integrations.correct-final-item"
+      ]
+    )
+
+  """
+  Marks an item as being searched for. Refused once it is obtained.
+  """
+  markItemSearching(id: ID!): MarkItemSearchingPayload!
+    @effect(kind: WRITE, idempotent: true)
+    @allow(roles: [SCRIPT])
+    @spec(
+      performs: [
+        "entities.item.lifecycles.status.transitions.start-search"
+      ]
+      serves: [
+        "media-wishlist:requirements.status.mark"
+        "media-wishlist:requirements.integrations.script-processes-new-items"
+      ]
+    )
+
+  """
+  Marks an item as being obtained. Refused once it is obtained.
+  """
+  markItemObtaining(id: ID!): MarkItemObtainingPayload!
+    @effect(kind: WRITE, idempotent: true)
+    @allow(roles: [SCRIPT])
+    @spec(
+      performs: [
+        "entities.item.lifecycles.status.transitions.start-obtaining"
+      ]
+      serves: [
+        "media-wishlist:requirements.status.mark"
+        "media-wishlist:requirements.integrations.script-processes-new-items"
+      ]
+    )
+
+  """
+  Marks an item obtained. Its status never changes after this; the
+  only way to correct it is to remove it.
+  """
+  markItemObtained(id: ID!): MarkItemObtainedPayload!
+    @effect(kind: DESTRUCTIVE)
+    @allow(roles: [SCRIPT])
+    @spec(
+      performs: ["entities.item.lifecycles.status.transitions.obtain"]
+      serves: [
+        "media-wishlist:requirements.status.mark"
+        "media-wishlist:requirements.status.obtained-final"
+        "media-wishlist:requirements.integrations.script-processes-new-items"
+      ]
+    )
+}
+
+type AddItemPayload {
+  item: Item
+  errors: [AddItemError!]!
+}
+
+union AddItemError = TitleTaken
+
+type RemoveItemPayload {
+  id: ID
+  errors: [RemoveItemError!]!
+}
+
+union RemoveItemError = NotFound
+
+type MarkItemSearchingPayload {
+  item: Item
+  errors: [MarkItemSearchingError!]!
+}
+
+union MarkItemSearchingError = NotFound | SearchingAfterObtained
+
+type MarkItemObtainingPayload {
+  item: Item
+  errors: [MarkItemObtainingError!]!
+}
+
+union MarkItemObtainingError = NotFound | ObtainingAfterObtained
+
+type MarkItemObtainedPayload {
+  item: Item
+  errors: [MarkItemObtainedError!]!
+}
+
+union MarkItemObtainedError = NotFound | AlreadyObtained
+
+"""
+An item with exactly this title is already on the list. Nothing
+changed; the existing item comes with its current status.
+"""
+type TitleTaken implements Error
+  @spec(path: "entities.item.identity") {
+  message: String!
+  item: Item!
+}
+
+"""The item is obtained, so it can't be marked searching."""
+type SearchingAfterObtained implements Error
+  @spec(
+    path: "entities.item.lifecycles.status.transitions.start-search"
+  ) {
+  message: String!
+}
+
+"""The item is obtained, so it can't be marked obtaining."""
+type ObtainingAfterObtained implements Error
+  @spec(
+    path:
+      "entities.item.lifecycles.status.transitions.start-obtaining"
+  ) {
+  message: String!
+}
+
+"""The item is already obtained."""
+type AlreadyObtained implements Error
+  @spec(path: "entities.item.lifecycles.status.transitions.obtain") {
+  message: String!
+}

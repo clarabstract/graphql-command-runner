@@ -127,6 +127,17 @@ describe('transactions', () => {
     assert.equal((logged?.details?.['error'] as Record<string, unknown>)['constraint_name'], 'note_body_key');
   });
 
+  it('masks a transaction the tenant guard finds no longer confined, rolls it back, and logs the cause', async () => {
+    const { sql, transactions } = fakeSql({ endState: (state) => ({ ...state, tenant_id: newId() }) });
+    const logger = memoryLogger();
+    const runner = await createCommandRunner({ typeDefs, handlers: { ...realHandlers, addNote: () => ({ note: note() }) }, sql, serviceName: 'notes', logger });
+    const result = await runner.execute({ document: 'mutation { addNote(body: "b", colour: RED) { note { id } } }', caller: member });
+    assert.deepEqual(json(result), { data: null, errors: [{ message: 'Unexpected error.', path: ['addNote'], locations: [{ line: 1, column: 12 }], extensions: { code: 'INTERNAL_SERVER_ERROR' } }] });
+    assert.equal(transactions[0]?.outcome, 'rolled back');
+    const logged = logger.entries.find((e) => e.message === 'addNote failed');
+    assert.equal((logged?.details?.['error'] as Record<string, unknown>)['name'], 'TenantTransactionError');
+  });
+
   it("treats a declared error the payload doesn't declare as an unexpected failure", async () => {
     const { runner, transactions } = await setup({
       addNote: () => ({ note: null, errors: [{ __typename: 'NotFound', message: 'no' }] }),
