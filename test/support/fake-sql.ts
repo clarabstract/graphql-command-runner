@@ -6,10 +6,12 @@
 //
 // It tells the guard's queries apart by what they carry rather than by their
 // text, so a rewording in the guard doesn't break it: the wall check's query
-// is the one that returns `check_name`; the opening query is the one sent
-// with the guard's setting names as values; every other query the guard sends
-// itself (through `tx.unsafe`) reads the state back, and gets the scope as
-// set, with every column the guard reads.
+// is the one that returns `check_name`, and its version query the one that
+// reads `server_version_num`; the opening query is the one sent with the
+// guard's setting names as values; every other query the guard sends itself
+// (through `tx.unsafe`) reads the state back, and gets the scope as set, with
+// every column the guard reads (no temporary schema, so the guard sends no
+// count of temporary objects).
 import type { Sql } from 'postgres';
 import { SETTINGS } from 'pg-tenant-guard';
 
@@ -40,7 +42,10 @@ export function fakeSql(options: FakeSqlOptions = {}) {
       const record: FakeTransaction = { mode, settings: [], searchPath: undefined, outcome: 'open' };
       let scope: Record<string, unknown> | undefined;
       // Handlers' own queries, and the wall check's set_config of its search_path.
-      const tx = (_strings: TemplateStringsArray, ..._values: unknown[]) => Promise.resolve(Object.assign([], { count: 0 }));
+      const tx = (strings: TemplateStringsArray, ..._values: unknown[]) =>
+        strings.join('').includes('server_version_num')
+          ? Promise.resolve([{ num: 180000, version: '18.0' }])
+          : Promise.resolve(Object.assign([], { count: 0 }));
       tx.unsafe = (text: string, values: unknown[] = []) => {
         if (text.includes('check_name')) return Promise.resolve(options.wallGaps ?? []);
         if (!scope && isOpening(values)) {
@@ -58,8 +63,8 @@ export function fakeSql(options: FakeSqlOptions = {}) {
             db_role: 'service',
             login: 'service',
             read_only: mode === 'read only' ? 'on' : 'off',
-            vxid: '3/7',
-            temp_objects: 0,
+            xact_start: '1764633600.123456',
+            temp_schema: false,
             held_cursors: 0,
           };
           return Promise.resolve([{ ...scope }]);

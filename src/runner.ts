@@ -70,8 +70,10 @@ export interface CommandRunnerOptions {
   logger?: Logger;
   /**
    * The service's schemas, in the order a handler's unqualified names are
-   * looked up in them. Every transaction pins `search_path` to these, then
-   * `pg_catalog`, then `pg_temp`. Each must exist. Defaults to `['public']`.
+   * looked up in them. Every transaction pins `search_path` to `pg_catalog`,
+   * then these, then `pg_temp`. Each must exist, and the startup wall check
+   * refuses a login whose own `search_path` names a schema left out of them.
+   * Defaults to `['public']`.
    */
   searchPath?: readonly string[];
   /**
@@ -209,7 +211,7 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
   if (missingSchemas.length) {
     throw new ServiceDefinitionError([`searchPath names schemas that don't exist: ${missingSchemas.map((s) => s.name).join(', ')}`]);
   }
-  await assertTenantWall(sql, options.wallCheck);
+  await assertTenantWall(sql, { ...options.wallCheck, searchPath });
 
   const scopes: Record<OperationKind, string> = { query: `${serviceName}:read`, mutation: `${serviceName}:write` };
 
@@ -368,7 +370,7 @@ function searchPathProblems(searchPath: unknown, wallCheck: WallCheckOptions | u
     if (typeof schema !== 'string' || schema.length === 0 || schema.length > 63 || schema.includes('\0')) {
       problems.push(`searchPath entry ${JSON.stringify(schema)} is not a schema name`);
     } else if (/^pg_(catalog|temp)$/i.test(schema)) {
-      problems.push(`searchPath must not name ${schema}: pg_catalog and pg_temp always come after the service's schemas`);
+      problems.push(`searchPath must not name ${schema}: pg_catalog is always searched first and pg_temp last`);
     }
   }
   const checked = wallCheck?.schemas;

@@ -111,9 +111,12 @@ otherwise. No message text is read.
   the root takes arguments, or the schema has subscriptions, or `searchPath` isn't a list of
   schema names, names a schema that doesn't exist, or names one a
   `wallCheck.schemas` list leaves out. Then it runs pg-tenant-guard's wall
-  check and refuses on any gap (`TenantWallError`), so the database must
-  meet what that check asks, including a login that is read-only by default
-  and `TEMP` revoked from `PUBLIC` (see pg-tenant-guard's README).
+  check, with `searchPath`, and refuses on any gap (`TenantWallError`), so
+  the database must meet what that check asks, including PostgreSQL 15 or
+  later, a login that is read-only by default, `TEMP` revoked from `PUBLIC`
+  and a login whose own `search_path` names no schema `searchPath` leaves
+  out (see pg-tenant-guard's README, which also says why a transaction-mode
+  connection pooler isn't supported).
 - **One operation per document:** `execute` refuses, as `BAD_USER_INPUT`,
   before any handler runs or any transaction opens, a document that doesn't
   hold exactly one operation definition selecting exactly one root field.
@@ -136,7 +139,7 @@ otherwise. No message text is read.
 - **One transaction per operation:** the tenant, user and declared roles
   are set transaction-locally, so nothing carries over to the next
   transaction on the connection, and `search_path` is pinned to
-  `searchPath`, then `pg_catalog`, then `pg_temp`. A query's transaction is
+  `pg_catalog`, then `searchPath`, then `pg_temp`. A query's transaction is
   read-only.
 - **Results** are checked against the schema inside the transaction, so a
   result that can't be sent rolls back instead of committing.
@@ -146,7 +149,9 @@ otherwise. No message text is read.
   refuses its arguments. Its writes are rolled back, and the caller gets
   `message` with `BAD_USER_INPUT` (the `badInput` row of the table on
   every other surface). Only an error made by `badInput` counts: another
-  error carrying the same code is an unexpected failure.
+  error carrying the same code is an unexpected failure. `message` reaches
+  the caller as written, so don't pass a database error's message to
+  `badInput`: it can name tables, constraints and values.
 - **Anything else** a handler throws, or a result with no wire form, is
   rolled back, logged with its cause (stack, SQL error code, constraint,
   query) and returned as `Unexpected error.` with `INTERNAL_SERVER_ERROR`.
