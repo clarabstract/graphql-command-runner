@@ -51,6 +51,7 @@ with IDs in wire form. `document` is text or an already parsed
 | Name | What it is |
 | --- | --- |
 | `createCommandRunner(options)` | Resolves to `{ schema, operations, contextFor, execute, documentProblems }`, or rejects with `ServiceDefinitionError` / `TenantWallError`. Options: `typeDefs`, `handlers`, `sql`, `serviceName`, and optionally `logger` and `wallCheck` (`{ schemas? }`) |
+| `describeService(typeDefs)` | `{ schema, operations }` as `createCommandRunner` would serve them (framework scalars applied, `idempotencyKey` added, no resolvers), with no database or handlers: for build tools such as a contract generator. Throws `ServiceDefinitionError` naming every problem in the schema itself |
 | `execute({ document, variables?, operationName?, caller })` | The one in-process path. Resolves to a GraphQL `ExecutionResult`; never rejects |
 | `documentProblems(document)` | Why `execute` would refuse a document whoever sent it (doesn't parse, doesn't validate, not exactly one operation), one line each; empty if none. For a surface to check every document registered with it at startup |
 | `operations` | Frozen plain data, one entry per operation: `name`, `kind` (`'query' \| 'mutation'`), `description`, `allow`, `effect` (`'WRITE' \| 'DESTRUCTIVE' \| null`), `idempotent`, `responseDocument` |

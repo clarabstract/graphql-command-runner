@@ -1,6 +1,8 @@
 export {
   createCommandRunner,
   declaredError,
+  describeService,
+  type ServiceDescription,
   type CommandRunner,
   type CommandRunnerOptions,
   type ExecuteRequest,

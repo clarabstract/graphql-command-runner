@@ -139,6 +139,87 @@ function errorDetails(error: unknown): Record<string, unknown> {
 
 const KNOWN_GRAPHQL_CODES = new Set<unknown>(Object.values(OUTCOME_CODES).map((row) => row.graphql));
 
+interface PreparedService {
+  schema?: GraphQLSchema;
+  operations: Operation[];
+  roles: Set<string>;
+  responseDocuments: Map<string, string>;
+  problems: string[];
+}
+
+/**
+ * Everything the runner reads from the type definitions alone: the schema
+ * with the framework's scalars and idempotency keys, each operation, the
+ * declared roles and each generated response document, with every problem
+ * that stops the schema being served.
+ */
+function prepareService(typeDefs: readonly string[]): PreparedService {
+  const built = buildServiceSchema(typeDefs);
+  const problems = [...built.problems];
+  const schema = built.schema;
+  if (!schema) return { operations: [], roles: new Set(), responseDocuments: new Map(), problems };
+  problems.push(...applyFrameworkScalars(schema));
+
+  const { operations, problems: operationProblems } = readOperations(schema);
+  problems.push(...operationProblems);
+
+  const names = new Map<string, Operation>();
+  for (const op of operations) {
+    const clash = names.get(op.name);
+    if (clash) problems.push(`${op.name} is both a ${clash.kind} and a ${op.kind}, so one handler can't serve both`);
+    names.set(op.name, op);
+  }
+  const roles = declaredRoles(schema);
+  if (roles.size === 0) problems.push('the schema declares no roles: add an enum Role');
+  for (const op of operations) {
+    const unknown = op.allow.filter((r) => !roles.has(r));
+    if (unknown.length) problems.push(`${op.name} allows roles the schema doesn't declare: ${unknown.join(', ')}`);
+  }
+
+  const responseDocuments = new Map<string, string>();
+  for (const op of operations) {
+    const generated = generateResponseDocument(schema, op);
+    problems.push(...generated.problems);
+    if (generated.document) responseDocuments.set(op.name, generated.document);
+  }
+  return { schema, operations, roles, responseDocuments, problems };
+}
+
+function operationInfo(operations: readonly Operation[], responseDocuments: ReadonlyMap<string, string>): readonly OperationInfo[] {
+  return Object.freeze(
+    operations.map((op) =>
+      Object.freeze({
+        name: op.name,
+        kind: op.kind,
+        description: op.description,
+        allow: Object.freeze([...op.allow]),
+        effect: op.effect,
+        idempotent: op.idempotent,
+        responseDocument: responseDocuments.get(op.name)!,
+      }),
+    ),
+  );
+}
+
+/** The schema and operations a runner would serve from `typeDefs`. */
+export interface ServiceDescription {
+  /** The schema as served: the framework's scalars applied, `idempotencyKey` added. No resolvers are attached. */
+  readonly schema: GraphQLSchema;
+  readonly operations: readonly OperationInfo[];
+}
+
+/**
+ * What `createCommandRunner` would serve from `typeDefs`, with no database
+ * and no handlers: for build tools such as a contract generator. Throws a
+ * `ServiceDefinitionError` naming every problem the runner would refuse to
+ * start on that comes from the schema alone.
+ */
+export function describeService(typeDefs: readonly string[]): ServiceDescription {
+  const { schema, operations, responseDocuments, problems } = prepareService(typeDefs);
+  if (!schema || problems.length) throw new ServiceDefinitionError(problems);
+  return { schema, operations: operationInfo(operations, responseDocuments) };
+}
+
 /**
  * Builds the schema, matches handlers to operations one to one, generates
  * each operation's response document, and checks that the database login
@@ -154,41 +235,19 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
   if (typeof serviceName !== 'string' || !/^[^\s:]+$/.test(serviceName)) {
     problems.push('serviceName must be a non-empty name with no spaces or colons');
   }
-  const built = buildServiceSchema(options.typeDefs);
-  problems.push(...built.problems);
-  const schema = built.schema;
+  const prepared = prepareService(options.typeDefs);
+  problems.push(...prepared.problems);
+  const { schema, operations, roles, responseDocuments } = prepared;
   if (!schema) throw new ServiceDefinitionError(problems);
-  problems.push(...applyFrameworkScalars(schema));
 
-  const { operations, problems: operationProblems } = readOperations(schema);
-  problems.push(...operationProblems);
-
-  const names = new Map<string, Operation>();
-  for (const op of operations) {
-    const clash = names.get(op.name);
-    if (clash) problems.push(`${op.name} is both a ${clash.kind} and a ${op.kind}, so one handler can't serve both`);
-    names.set(op.name, op);
-  }
   const given: Readonly<Record<string, unknown>> = handlers && typeof handlers === 'object' ? handlers : {};
+  const names = new Set(operations.map((op) => op.name));
   const missing = operations.filter((op) => !Object.hasOwn(given, op.name)).map((op) => op.name);
   const extra = Object.keys(given).filter((name) => !names.has(name));
   if (missing.length) problems.push(`operations with no handler: ${missing.join(', ')}`);
   if (extra.length) problems.push(`handlers with no operation in the schema: ${extra.join(', ')}`);
   for (const [name, handler] of Object.entries(given)) {
     if (names.has(name) && typeof handler !== 'function') problems.push(`the handler for ${name} is not a function`);
-  }
-  const roles = declaredRoles(schema);
-  if (roles.size === 0) problems.push('the schema declares no roles: add an enum Role');
-  for (const op of operations) {
-    const unknown = op.allow.filter((r) => !roles.has(r));
-    if (unknown.length) problems.push(`${op.name} allows roles the schema doesn't declare: ${unknown.join(', ')}`);
-  }
-
-  const responseDocuments = new Map<string, string>();
-  for (const op of operations) {
-    const generated = generateResponseDocument(schema, op);
-    problems.push(...generated.problems);
-    if (generated.document) responseDocuments.set(op.name, generated.document);
   }
   if (problems.length) throw new ServiceDefinitionError(problems);
 
@@ -331,21 +390,9 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
     }
   }
 
-  const operationInfo: OperationInfo[] = operations.map((op) =>
-    Object.freeze({
-      name: op.name,
-      kind: op.kind,
-      description: op.description,
-      allow: Object.freeze([...op.allow]),
-      effect: op.effect,
-      idempotent: op.idempotent,
-      responseDocument: responseDocuments.get(op.name)!,
-    }),
-  );
-
   return {
     schema,
-    operations: Object.freeze(operationInfo),
+    operations: operationInfo(operations, responseDocuments),
     contextFor,
     execute,
     documentProblems,

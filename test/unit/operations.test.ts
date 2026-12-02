@@ -2,8 +2,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { parse, validate } from 'graphql';
-import { createCommandRunner, loadTypeDefs, newWireId, ServiceDefinitionError, type Handler } from '../../src/index.ts';
+import { parse, printSchema, validate } from 'graphql';
+import { createCommandRunner, describeService, loadTypeDefs, newWireId, ServiceDefinitionError, type Handler } from '../../src/index.ts';
 import { SCHEMA_FILES, handlers as notesHandlers } from '../fixtures/notes/service.ts';
 import { fakeSql, memoryLogger } from '../support/fake-sql.ts';
 
@@ -63,6 +63,28 @@ describe('operations as plain data', () => {
     assert.deepEqual({ effect: byName['notes']!.effect, idempotent: byName['notes']!.idempotent, kind: byName['notes']!.kind }, { effect: null, idempotent: false, kind: 'query' });
     assert.deepEqual(JSON.parse(JSON.stringify(runner.operations)), runner.operations, 'nothing but plain data');
     assert.ok(Object.isFrozen(runner.operations) && Object.isFrozen(byName['addNote']));
+  });
+});
+
+describe('describing a service without a database', () => {
+  it('gives the schema and operations the runner would serve', async () => {
+    const typeDefs = await loadTypeDefs(SCHEMA_FILES);
+    const described = describeService(typeDefs);
+    const { sql } = fakeSql();
+    const runner = await createCommandRunner({ typeDefs, handlers: notesHandlers, sql, serviceName: 'notes', logger: memoryLogger() });
+    assert.deepEqual(described.operations, runner.operations);
+    assert.equal(printSchema(described.schema), printSchema(runner.schema));
+    assert.ok(described.schema.getMutationType()!.getFields()['addNote']!.args.some((a) => a.name === 'idempotencyKey'));
+  });
+
+  it('throws naming every problem that comes from the schema alone', () => {
+    assert.throws(
+      () => describeService([framework, 'enum Role { STAFF } type Query { a(tenant: ID): [[Int!]!] @allow(roles: [STAFF]) }']),
+      (error: unknown) =>
+        error instanceof ServiceDefinitionError &&
+        error.problems.includes('a has an argument named tenant, which the framework reserves') &&
+        error.problems.some((p) => /a list of lists/.test(p)),
+    );
   });
 });
 
