@@ -203,7 +203,8 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
         throw internalError();
       }
       if (!caller.scopes.includes(scopes[op.kind])) throw notAllowed(op.name);
-      const callerRoles = [...new Set(caller.roles.filter((r) => roles.has(r)))];
+      // Any entry that isn't a declared role name (undeclared, malformed, not even a string) is dropped, never an error.
+      const callerRoles = [...new Set(caller.roles.filter((r): r is string => typeof r === 'string' && roles.has(r)))];
       if (!callerRoles.some((r) => op.allow.includes(r))) throw notAllowed(op.name);
 
       const args = decodeArguments(op.field.args, rawArgs);

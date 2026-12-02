@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import {
   createCommandRunner,
+  encodeId,
   loadTypeDefs,
+  newId,
   newWireId,
   parseDateText,
   parseDateTimeText,
@@ -168,5 +170,35 @@ describe('default values of the framework scalars', () => {
       start('enum Role { R } type Query { a(day: Date = "2026-02-30"): Int @allow(roles: [R]) }'),
       (error: unknown) => error instanceof ServiceDefinitionError && error.problems.includes("Query.a.day has a default value that isn't a valid Date"),
     );
+  });
+
+  it('refuse to start when an ID default is not in wire form, naming the operation and argument', async () => {
+    const wire = encodeId(newId())!;
+    for (const bad of ['"abc"', '"5"', '5', `"${wire}0"`, `"${wire.slice(1)}"`, '"i' + wire.slice(1) + '"', '"8' + wire.slice(1) + '"', '"550e8400-e29b-41d4-a716-446655440000"']) {
+      await assert.rejects(
+        start(`enum Role { R } type Query { items(owner: ID = ${bad}): Int @allow(roles: [R]) }`),
+        (error: unknown) => error instanceof ServiceDefinitionError && error.problems.some((p) => p.startsWith("Query.items.owner has a default value that isn't a valid ID")),
+        bad,
+      );
+    }
+    await assert.rejects(
+      start('enum Role { R } input F { id: ID! } type Query { a(ids: [ID!] = ["bad"], f: F = { id: "bad" }): Int @allow(roles: [R]) }'),
+      (error: unknown) =>
+        error instanceof ServiceDefinitionError &&
+        error.problems.includes("Query.a.ids has a default value at [0] that isn't a valid ID: expected 26 Crockford base32 characters") &&
+        error.problems.includes("Query.a.f has a default value at .id that isn't a valid ID: expected 26 Crockford base32 characters"),
+    );
+  });
+
+  it('start when an ID default is a wire-form ID, either case, and the handler gets the UUID', async () => {
+    const id = newId();
+    const wire = encodeId(id)!;
+    let seen: unknown;
+    const runner = await start(
+      `enum Role { R } type Query { a(x: ID = "${wire}", y: ID = "${wire.toUpperCase()}", z: ID): Int @allow(roles: [R]) }`,
+      ({ args }) => ((seen = args), 1),
+    );
+    await runner.execute({ document: '{ a }', caller: { ...member, roles: ['R'], scopes: ['s:read'] } });
+    assert.deepEqual(seen, { x: id, y: id });
   });
 });

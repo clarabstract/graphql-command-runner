@@ -101,7 +101,8 @@ otherwise. No message text is read.
   inside itself), a linked entity has no non-null `id: ID!`, a root type
   (`Query`, `Mutation`, `Subscription`) appears anywhere but the root (as a
   field's type, a union member, or through an interface it implements), a default value of a
-  `Date`, `DateTime` or `Decimal` isn't valid, a non-null field below
+  `Date`, `DateTime`, `Decimal` or `ID` isn't valid (an `ID` default must be 26
+  Crockford base32 characters; the problem names the operation and argument), a non-null field below
   the root takes arguments, or the schema has subscriptions. Then it runs
   pg-tenant-guard's wall check and refuses on any gap (`TenantWallError`).
 - **Handlers run only as root fields of their own kind:** resolvers are
@@ -110,8 +111,10 @@ otherwise. No message text is read.
   never runs in a query document), failing as a masked `internal` if not.
 - **Before a handler runs:** the caller needs `<service>:read` for a query
   or `<service>:write` for any mutation, and one of the operation's
-  `@allow` roles. Roles the schema's `Role` enum doesn't declare are
-  dropped, and only the declared ones reach the transaction and the handler.
+  `@allow` roles. Every role name the schema's `Role` enum doesn't declare is
+  dropped, whatever it looks like (not a GraphQL name, empty, not even a
+  string), and never refuses the call; only the declared ones reach the
+  transaction and the handler, and the role check runs on what is left.
   A refusal is `PERMISSION_DENIED`, and no transaction opens.
 - **One transaction per operation:** the tenant, user and declared roles
   are set transaction-locally, so nothing carries over to the next
@@ -193,4 +196,7 @@ In the ideas vault (`C:\agents\ideas`):
 - `framework/how-it-works/storage.md`: "IDs"
 
 The plan is `C:\agents\solutions\framework-runtime\spec\solution-spec.yaml`,
-component `graphql-command-runner`. Not built yet: idempotency keys.
+component `graphql-command-runner`. Not built yet: idempotency keys (so nothing here yet stores or compares
+an idempotency fingerprint; when it is built it must hash the decoded
+arguments a handler receives, in which every ID is already the canonical
+lowercase UUID, never the text the caller sent).

@@ -7,9 +7,13 @@ import {
   valueFromAST,
   type GraphQLArgument,
   type GraphQLInputField,
+  type GraphQLInputType,
   type GraphQLSchema,
   type ValueNode,
+  getNullableType,
+  isListType,
 } from 'graphql';
+import { isWireId } from './ids.ts';
 
 // The wire forms of the framework's scalars. Each one travels as text in one
 // form on every surface. What a handler gets is that same text, normalised,
@@ -196,7 +200,11 @@ function rereadDefaults(schema: GraphQLSchema): string[] {
     if (!node) return;
     const value = valueFromAST(node, item.type);
     if (value === undefined) problems.push(`${owner}.${item.name} has a default value that isn't a valid ${String(item.type)}`);
-    else item.defaultValue = value;
+    else {
+      const bad = invalidIdIn(item.type, value, '');
+      if (bad !== undefined) problems.push(`${owner}.${item.name} has a default value${bad} that isn't a valid ID: expected 26 Crockford base32 characters`);
+      item.defaultValue = value;
+    }
   };
   for (const type of Object.values(schema.getTypeMap())) {
     if (type.name.startsWith('__')) continue;
@@ -207,4 +215,34 @@ function rereadDefaults(schema: GraphQLSchema): string[] {
     }
   }
   return problems;
+}
+
+/**
+ * Where in a default value an `ID` isn't in wire form: '' for the value
+ * itself, otherwise a path such as ` at [1]` or ` at .first`. Undefined when
+ * every ID in it is valid. graphql-js reads a default with the built-in `ID`
+ * rules, which take any string or integer, so this is the only check.
+ */
+function invalidIdIn(type: GraphQLInputType, value: unknown, path: string): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  const t = getNullableType(type) as GraphQLInputType;
+  if (isListType(t)) {
+    const items = Array.isArray(value) ? value : [value];
+    for (const [i, v] of items.entries()) {
+      const bad = invalidIdIn(t.ofType as GraphQLInputType, v, `${path}[${i}]`);
+      if (bad !== undefined) return bad;
+    }
+    return undefined;
+  }
+  if (isInputObjectType(t)) {
+    const input = value as Record<string, unknown>;
+    for (const [name, field] of Object.entries(t.getFields())) {
+      if (!Object.hasOwn(input, name)) continue;
+      const bad = invalidIdIn(field.type, input[name], `${path}.${name}`);
+      if (bad !== undefined) return bad;
+    }
+    return undefined;
+  }
+  if (isScalarType(t) && t.name === 'ID') return isWireId(value) ? undefined : path === '' ? '' : ` at ${path}`;
+  return undefined;
 }
