@@ -54,9 +54,9 @@ with IDs in wire form. `document` is text or an already parsed
 | `describeService(typeDefs)` | `{ schema, operations }` as `createCommandRunner` would serve them (framework scalars applied, `idempotencyKey` added, no resolvers), with no database or handlers: for build tools such as a contract generator. Throws `ServiceDefinitionError` naming every problem in the schema itself |
 | `execute({ document, variables?, operationName?, caller })` | The one in-process path. Resolves to a GraphQL `ExecutionResult`; never rejects |
 | `documentProblems(document)` | Why `execute` would refuse a document whoever sent it (doesn't parse, doesn't validate, not exactly one operation), one line each; empty if none. For a surface to check every document registered with it at startup |
-| `operations` | Frozen plain data, one entry per operation: `name`, `kind` (`'query' \| 'mutation'`), `description`, `allow`, `effect` (`'WRITE' \| 'DESTRUCTIVE' \| null`), `idempotent`, `responseDocument`, `nullIsNotFound` (the result is a nullable entity, so null means nothing in the tenant has that ID) |
+| `operations` | Frozen plain data, one entry per operation: `name`, `kind` (`'query' \| 'mutation'`), `description`, `allow`, `effect` (`'WRITE' \| 'DESTRUCTIVE' \| null`), `idempotent`, `responseDocument`, `nullIsNotFound` (the result is a nullable entity, so null means nothing was found in the tenant) |
 | `OUTCOME_CODES`, `outcomeCode(outcome, surface)` | The framework's code table, below |
-| `NOT_FOUND_TYPENAME`, `NOT_FOUND_MESSAGE` | `'NotFound'`, and `'Nothing in this tenant has that ID.'`: the error every surface but GraphQL answers for a null entity result |
+| `NOT_FOUND_TYPENAME`, `NOT_FOUND_MESSAGE` | `'NotFound'`, and `'Nothing was found in this tenant.'`: the error every surface but GraphQL answers for a null entity result |
 | `outcomeOf(result, operation)`, `outcomeOfError(error)`, `outcomeOfDeclaredError(error)` | Which outcome a result, an error or a declared error is |
 | `declaredError(typename, fields)` | Builds an entry for a payload's `errors` list |
 | `badInput(message)` | An error a handler throws to refuse its arguments as bad input: rolled back, sent with `message` and the bad-input code |

@@ -40,7 +40,7 @@ const BY_GRAPHQL_CODE = new Map<unknown, Outcome>(OUTCOMES.map((o) => [OUTCOME_C
 export const NOT_FOUND_TYPENAME = 'NotFound';
 
 /** The message of the NotFound every surface but GraphQL answers for a null entity result (`nullIsNotFound`). */
-export const NOT_FOUND_MESSAGE = 'Nothing in this tenant has that ID.';
+export const NOT_FOUND_MESSAGE = 'Nothing was found in this tenant.';
 
 interface ErrorLike {
   readonly extensions?: { readonly [key: string]: unknown } | undefined;
@@ -84,7 +84,7 @@ export function outcomeOf(result: ResultLike, operation: OperationLike): Outcome
   if (first) return outcomeOfError(first);
   if (result.data === undefined || result.data === null || !Object.hasOwn(result.data, operation.name)) return 'internal';
   const payload = result.data[operation.name];
-  // A query for one record answers null when nothing in the tenant has that ID.
+  // A query for one record answers null when it finds nothing in the tenant.
   if (payload === null) return operation.nullIsNotFound ? 'notFound' : undefined;
   if (typeof payload === 'object' && !Array.isArray(payload)) {
     const errors = (payload as { errors?: unknown }).errors;
