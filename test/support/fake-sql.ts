@@ -1,14 +1,24 @@
 // A stand-in for a postgres.js pool, for tests that need no database. It
 // answers pg-tenant-guard's own queries the way Postgres would (the scope it
-// sets reads back unchanged, no temporary tables, no wall gaps unless asked),
-// and records each transaction with how it ended. Every other query returns
-// no rows.
+// sets reads back unchanged, the same transaction throughout, nothing left on
+// the connection, no wall gaps unless asked), and records each tenant
+// transaction with how it ended. Every other query returns no rows.
+//
+// It tells the guard's queries apart by what they carry rather than by their
+// text, so a rewording in the guard doesn't break it: the wall check's query
+// is the one that returns `check_name`; the opening query is the one sent
+// with the guard's setting names as values; every other query the guard sends
+// itself (through `tx.unsafe`) reads the state back, and gets the scope as
+// set, with every column the guard reads.
 import type { Sql } from 'postgres';
+import { SETTINGS } from 'pg-tenant-guard';
 
 export interface FakeTransaction {
   mode: string;
   /** The values pg-tenant-guard set: name, value, name, value, name, value. */
   settings: unknown[];
+  /** The search_path the guard pinned. */
+  searchPath: unknown;
   outcome: 'committed' | 'rolled back' | 'open';
 }
 
@@ -19,29 +29,45 @@ export interface FakeSqlOptions {
   endState?: (state: Record<string, unknown>) => Record<string, unknown>;
 }
 
+const isOpening = (values: readonly unknown[]) =>
+  values[0] === SETTINGS.tenantId && values[2] === SETTINGS.userId && values[4] === SETTINGS.roles;
+
 export function fakeSql(options: FakeSqlOptions = {}) {
   const transactions: FakeTransaction[] = [];
   const sql = {
     async begin(mode: string, fn: (tx: unknown) => Promise<unknown>) {
       // Only tenant transactions are recorded, not the startup wall check's own.
-      const record: FakeTransaction = { mode, settings: [], outcome: 'open' };
-      let scope: Record<string, unknown> = {};
-      const tx = (strings: TemplateStringsArray, ...values: unknown[]) => {
-        const text = strings.join('?');
-        if (text.includes('set_config') && text.includes('temp_relations')) {
-          record.settings = values;
+      const record: FakeTransaction = { mode, settings: [], searchPath: undefined, outcome: 'open' };
+      let scope: Record<string, unknown> | undefined;
+      // Handlers' own queries, and the wall check's set_config of its search_path.
+      const tx = (_strings: TemplateStringsArray, ..._values: unknown[]) => Promise.resolve(Object.assign([], { count: 0 }));
+      tx.unsafe = (text: string, values: unknown[] = []) => {
+        if (text.includes('check_name')) return Promise.resolve(options.wallGaps ?? []);
+        if (!scope && isOpening(values)) {
+          record.settings = values.slice(0, 6);
+          record.searchPath = values[6];
           transactions.push(record);
-          scope = { tenant_id: values[1], user_id: values[3], roles: values[5], temp_relations: 0 };
+          scope = {
+            tenant_id: values[1],
+            user_id: values[3],
+            roles: values[5],
+            search_path: values[6],
+            session_tenant_id: null,
+            session_user_id: null,
+            session_roles: null,
+            db_role: 'service',
+            login: 'service',
+            read_only: mode === 'read only' ? 'on' : 'off',
+            vxid: '3/7',
+            temp_objects: 0,
+            held_cursors: 0,
+          };
           return Promise.resolve([{ ...scope }]);
         }
-        return Promise.resolve(Object.assign([], { count: 0 }));
-      };
-      tx.unsafe = (text: string) => {
-        if (text.includes('temp_relations')) {
+        if (scope) {
           const state = { ...scope };
           return Promise.resolve([options.endState ? options.endState(state) : state]);
         }
-        if (text.includes('check_name')) return Promise.resolve(options.wallGaps ?? []);
         return Promise.resolve([]);
       };
       try {

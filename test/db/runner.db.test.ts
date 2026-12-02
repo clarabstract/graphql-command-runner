@@ -189,14 +189,21 @@ describe('the runner against Postgres', () => {
       ['addNote', 'moved tenant', 'mutation { addNote(body: "moved tenant", colour: RED) { note { id } } }'],
       ['addNoteTwice', 'temp table', 'mutation { addNoteTwice(body: "temp table") { note { id } } }'],
     ] as const;
-    for (const [name, body, document] of cases) {
-      const before = logger.entries.length;
-      const result = await guarded.execute({ document, caller: alice });
-      assert.equal(result.errors?.[0]?.message, 'Unexpected error.', name);
-      assert.equal(result.errors?.[0]?.extensions['code'], 'INTERNAL_SERVER_ERROR', name);
-      assert.equal(await stored(body), 0, name);
-      const entry = logger.entries.slice(before).find((e) => e.message === `${name} failed`);
-      assert.equal((entry?.details?.['error'] as Record<string, unknown>)['name'], 'TenantTransactionError', name);
+    // The wall check refuses a login that may make temporary objects, so TEMP is granted only once the runner has
+    // started, to show the transaction's own check refusing one.
+    await db.asSuperuser(`GRANT TEMPORARY ON DATABASE ${db.name} TO ${ROLES.service}`);
+    try {
+      for (const [name, body, document] of cases) {
+        const before = logger.entries.length;
+        const result = await guarded.execute({ document, caller: alice });
+        assert.equal(result.errors?.[0]?.message, 'Unexpected error.', name);
+        assert.equal(result.errors?.[0]?.extensions['code'], 'INTERNAL_SERVER_ERROR', name);
+        assert.equal(await stored(body), 0, name);
+        const entry = logger.entries.slice(before).find((e) => e.message === `${name} failed`);
+        assert.equal((entry?.details?.['error'] as Record<string, unknown>)['name'], 'TenantTransactionError', name);
+      }
+    } finally {
+      await db.asSuperuser(`REVOKE TEMPORARY ON DATABASE ${db.name} FROM ${ROLES.service}`);
     }
   });
 
