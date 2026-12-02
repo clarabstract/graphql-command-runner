@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Runs each operation of a service's GraphQL schema through its handler, in one tenant-scoped Postgres transaction, behind one execute entry point every surface calls",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22.15"
