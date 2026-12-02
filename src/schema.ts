@@ -11,29 +11,64 @@ import {
   isUnionType,
   parse,
   validateSchema,
+  type DocumentNode,
   type GraphQLDirective,
   type GraphQLField,
   type GraphQLObjectType,
   type GraphQLSchema,
 } from 'graphql';
+import { IDEMPOTENCY_KEY, withIdempotencyKeys } from './idempotency.ts';
 
 /** Reads SDL files, such as a service's `schema.graphql` and `framework.graphql`. */
 export async function loadTypeDefs(files: readonly string[]): Promise<string[]> {
   return Promise.all(files.map((file) => readFile(file, 'utf8')));
 }
 
-/** Parses the SDL sources, joins them and builds one schema, as the operation spec format says to. */
+/**
+ * Parses the SDL sources, joins them and builds one schema, as the operation
+ * spec format says to. Refuses the argument names the framework reserves,
+ * then adds the idempotency key argument to every mutation not declared
+ * idempotent.
+ */
 export function buildServiceSchema(typeDefs: readonly string[]): { schema?: GraphQLSchema; problems: string[] } {
   if (!Array.isArray(typeDefs) || typeDefs.length === 0) return { problems: ['no schema was given'] };
+  let document: DocumentNode;
   let schema: GraphQLSchema;
   try {
-    schema = buildASTSchema(concatAST(typeDefs.map((sdl) => parse(sdl))));
+    document = concatAST(typeDefs.map((sdl) => parse(sdl)));
+    schema = buildASTSchema(document);
   } catch (error) {
     return { problems: [`the schema doesn't build: ${(error as Error).message}`] };
   }
   const invalid = validateSchema(schema);
   if (invalid.length > 0) return { problems: invalid.map((e) => `the schema is invalid: ${e.message}`) };
-  return { schema, problems: [] };
+
+  const problems: string[] = [];
+  for (const root of [schema.getQueryType(), schema.getMutationType()]) {
+    for (const field of Object.values(root?.getFields() ?? {})) {
+      for (const arg of field.args) {
+        if (RESERVED_ARGUMENT_NAMES.includes(arg.name)) {
+          problems.push(`${field.name} has an argument named ${arg.name}, which the framework reserves`);
+        }
+      }
+    }
+  }
+  const mutation = schema.getMutationType();
+  if (!mutation || problems.length > 0) return { schema, problems };
+  const effect = schema.getDirective('effect');
+  const keyed = new Set(Object.values(mutation.getFields()).filter((f) => !declaredIdempotent(effect, f)).map((f) => f.name));
+  if (keyed.size === 0) return { schema, problems };
+  return { schema: buildASTSchema(withIdempotencyKeys(document, mutation.name, keyed)), problems };
+}
+
+/** `@effect(idempotent: true)`. An invalid `@effect` counts as not idempotent; `readOperations` reports it. */
+function declaredIdempotent(effect: GraphQLDirective | null | undefined, field: GraphQLField<unknown, unknown>): boolean {
+  if (!effect || !field.astNode) return false;
+  try {
+    return getDirectiveValues(effect, field.astNode)?.['idempotent'] === true;
+  } catch {
+    return false;
+  }
 }
 
 export type OperationKind = 'query' | 'mutation';
@@ -53,6 +88,8 @@ export interface Operation {
   effect: Effect | null;
   /** `@effect(idempotent:)`: false for a query. */
   idempotent: boolean;
+  /** Whether it takes the framework's idempotency key: a mutation not declared idempotent. */
+  takesKey: boolean;
   field: GraphQLField<unknown, unknown>;
   /** Whether the result is a payload with a declared `errors` list. */
   declaresErrors: boolean;
@@ -130,12 +167,6 @@ export function readOperations(schema: GraphQLSchema): { operations: Operation[]
         problems.push(`${field.name} is a mutation with no @effect`);
       }
 
-      for (const arg of field.args) {
-        if (RESERVED_ARGUMENT_NAMES.includes(arg.name)) {
-          problems.push(`${field.name} has an argument named ${arg.name}, which the framework reserves`);
-        }
-      }
-
       operations.push({
         name: field.name,
         kind,
@@ -143,6 +174,7 @@ export function readOperations(schema: GraphQLSchema): { operations: Operation[]
         allow,
         effect: kind === 'mutation' ? (effectValues?.kind ?? null) : null,
         idempotent: kind === 'mutation' ? (effectValues?.idempotent ?? false) : false,
+        takesKey: field.args.some((a) => a.name === IDEMPOTENCY_KEY),
         field,
         declaresErrors: payloadDeclaresErrors(field, schema),
       });

@@ -10,6 +10,7 @@ export {
   type OperationInfo,
 } from './runner.ts';
 export { loadTypeDefs, RESERVED_ARGUMENT_NAMES, type Effect, type OperationKind } from './schema.ts';
+export { IDEMPOTENCY_KEY_TABLE_SQL } from './idempotency.ts';
 export { CALLER_KEY, type Caller } from './caller.ts';
 export { decodeId, encodeId, isWireId, newId, newWireId } from './ids.ts';
 export { FRAMEWORK_SCALARS, parseDateText, parseDateTimeText, parseDecimalText } from './scalars.ts';

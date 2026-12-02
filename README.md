@@ -61,6 +61,7 @@ with IDs in wire form. `document` is text or an already parsed
 | `decodeId`, `encodeId`, `isWireId`, `newId`, `newWireId` | IDs: UUIDv7 inside, 26 lowercase Crockford base32 characters on the wire |
 | `parseDateText`, `parseDateTimeText`, `parseDecimalText` | The wire forms of the framework scalars, for surfaces that need them |
 | `RESERVED_ARGUMENT_NAMES` | `idempotencyKey`, `tenant` |
+| `IDEMPOTENCY_KEY_TABLE_SQL` | The key table, for the service's migration: see "Idempotency keys" |
 | `CALLER_KEY`, `contextFor(caller)` | The GraphQL context that carries the caller, for a server that calls graphql-js on `schema` itself |
 | `MASKED_MESSAGE` | `Unexpected error.` |
 
@@ -111,7 +112,9 @@ otherwise. No message text is read.
   pg-tenant-guard's wall check and refuses on any gap (`TenantWallError`),
   so the database must meet what that check asks, including PostgreSQL 15
   or later (see pg-tenant-guard's README, which also says why a
-  transaction-mode connection pooler isn't supported).
+  transaction-mode connection pooler isn't supported). Last, if any
+  mutation takes an idempotency key, it refuses to start unless the login
+  can select, insert and update an `idempotency_key` table on its search path.
 - **One operation per document:** `execute` refuses, as `BAD_USER_INPUT`,
   before any handler runs or any transaction opens, a document that doesn't
   hold exactly one operation definition selecting exactly one root field.
@@ -149,6 +152,52 @@ otherwise. No message text is read.
 - **Anything else** a handler throws, or a result with no wire form, is
   rolled back, logged with its cause (stack, SQL error code, constraint,
   query) and returned as `Unexpected error.` with `INTERNAL_SERVER_ERROR`.
+
+## Idempotency keys
+
+Every mutation not declared `@effect(idempotent: true)` gets an optional
+`idempotencyKey: String` argument, added to the schema at startup, so it
+travels like any other argument on every surface (the generated response
+documents declare `$idempotencyKey`). Queries and idempotent mutations don't
+take one; sending one is bad input. A handler never sees the key.
+
+- A keyed call is checked like any other (scope, roles, arguments) and runs
+  in its own transaction, which first claims the key with an insert into
+  `idempotency_key`. The result is written to that row before the
+  transaction commits, so it is kept exactly when the operation's writes
+  are: a call that throws, refuses its input or returns a declared error
+  leaves no row, and its retry runs again.
+- A repeat by the same user in the same tenant with the same key, on the
+  same operation with the same arguments, runs nothing and returns the
+  remembered result (any selection of it). The same key with other
+  arguments or on another operation is `BAD_USER_INPUT`. Arguments are
+  compared by a SHA-256 hash of the decoded arguments the handler would get
+  (IDs as UUIDs, scalars normalised).
+- Two calls with the same key at once: the second's insert waits on the
+  first's row, then finds its result once it commits, or runs itself if it
+  rolled back. This relies on the default `READ COMMITTED` isolation.
+- A key is 1 to 255 characters; anything else is `BAD_USER_INPUT`. Keys are
+  kept for good.
+
+The runner doesn't migrate databases: include `IDEMPOTENCY_KEY_TABLE_SQL` in
+the service's migration, run as the table owner, with `:service_login`
+replaced by the service's login. It is an ordinary tenant table (`tenant_id`
+in the primary key, forced row-level security, the restrictive tenant
+policy), so the wall check covers it, and the login gets `SELECT, INSERT,
+UPDATE` on it:
+
+```sql
+CREATE TABLE idempotency_key (
+  tenant_id uuid NOT NULL,
+  user_id uuid NOT NULL,
+  key text NOT NULL,
+  operation text NOT NULL,
+  arguments_hash text NOT NULL,
+  result jsonb,
+  PRIMARY KEY (tenant_id, user_id, key)
+);
+-- plus ENABLE and FORCE ROW LEVEL SECURITY, the tenant_wall and anyone_inside policies, and the grant
+```
 
 ## Wire forms, and what a handler sees
 
@@ -206,7 +255,8 @@ stop the cluster with `pg_ctl` at the end. They need Node 24 or later for
 example schema (room booking) and media-wishlist-service's schema, which
 the response document tests run on; refresh them by hand when those change.
 The unit tests' stand-in for postgres.js (`test/support/fake-sql.ts`)
-answers pg-tenant-guard's own scope and wall queries. It tells them apart by
+answers pg-tenant-guard's own scope and wall queries, and the runner's
+startup check of the key table. It tells them apart by
 the values they carry (the guard's setting names) and the wall query's
 `check_name` column, not by their text, but a new column the guard reads
 back still needs adding there.
@@ -221,7 +271,4 @@ In the ideas vault (`C:\agents\ideas`):
 - `framework/how-it-works/storage.md`: "IDs"
 
 The plan is `C:\agents\solutions\framework-runtime\spec\solution-spec.yaml`,
-component `graphql-command-runner`. Not built yet: idempotency keys (so nothing here yet stores or compares
-an idempotency fingerprint; when it is built it must hash the decoded
-arguments a handler receives, in which every ID is already the canonical
-lowercase UUID, never the text the caller sent).
+component `graphql-command-runner`.

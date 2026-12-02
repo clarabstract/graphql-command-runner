@@ -103,8 +103,8 @@ describe('generated response documents', () => {
     assert.equal(doc['count'], flat('query count { count }'));
     assert.equal(
       doc['holdRoom'],
-      flat(`mutation holdRoom($room: ID!, $start: DateTime!) {
-        holdRoom(room: $room, start: $start) {
+      flat(`mutation holdRoom($room: ID!, $start: DateTime!, $idempotencyKey: String) {
+        holdRoom(room: $room, start: $start, idempotencyKey: $idempotencyKey) {
           booking { id room { id } neighbours { id } price { amount currency } start }
           errors {
             __typename
@@ -334,6 +334,83 @@ describe('handlers run only as root fields of their own kind', () => {
         assert.equal(f.resolve, undefined, `${type.name} has a resolver`);
       }
     }
+  });
+});
+
+describe('idempotency keys', () => {
+  const sdl = `enum Role { STAFF }
+    type Query { count(after: Int): Int @allow(roles: [STAFF]) }
+    type Mutation {
+      add(n: Int!): Int @effect(kind: WRITE) @allow(roles: [STAFF])
+      remove(n: Int!): Int @effect(kind: DESTRUCTIVE) @allow(roles: [STAFF])
+      set(n: Int!): Int @effect(kind: WRITE, idempotent: true) @allow(roles: [STAFF])
+    }
+    extend type Mutation { more(n: Int!): Int @effect(kind: WRITE) @allow(roles: [STAFF]) }`;
+  const caller = { userId: newWireId(), tenantId: newWireId(), roles: ['STAFF'], scopes: ['svc:read', 'svc:write'] };
+  const keyHandlers = { count: () => 1, add: () => 1, remove: () => 1, more: () => 1, set: () => 1 };
+
+  it('gives every mutation not declared idempotent an optional String key, and nothing else one', async () => {
+    const runner = await createCommandRunner({ typeDefs: [framework, sdl], handlers: keyHandlers, sql: fakeSql().sql, serviceName: 'svc', logger: memoryLogger() });
+    const argsOf = (root: 'Query' | 'Mutation', name: string) =>
+      (runner.schema.getType(root) as unknown as { getFields(): Record<string, { args: { name: string; type: unknown }[] }> }).getFields()[name]!.args.map((a) => `${a.name}: ${String(a.type)}`);
+    assert.deepEqual(argsOf('Mutation', 'add'), ['n: Int!', 'idempotencyKey: String']);
+    assert.deepEqual(argsOf('Mutation', 'remove'), ['n: Int!', 'idempotencyKey: String']);
+    assert.deepEqual(argsOf('Mutation', 'more'), ['n: Int!', 'idempotencyKey: String'], 'a mutation added by an extension too');
+    assert.deepEqual(argsOf('Mutation', 'set'), ['n: Int!']);
+    assert.deepEqual(argsOf('Query', 'count'), ['after: Int']);
+    const add = runner.operations.find((op) => op.name === 'add')!;
+    assert.equal(flat(add.responseDocument), flat('mutation add($n: Int!, $idempotencyKey: String) { add(n: $n, idempotencyKey: $idempotencyKey) }'));
+  });
+
+  it('refuses a key on a query or an idempotent mutation as bad input, before anything runs', async () => {
+    const { sql, transactions } = fakeSql();
+    const calls: string[] = [];
+    const runner = await createCommandRunner({
+      typeDefs: [framework, sdl],
+      handlers: { count: () => (calls.push('count'), 1), add: () => 1, remove: () => 1, more: () => 1, set: () => (calls.push('set'), 1) },
+      sql,
+      serviceName: 'svc',
+      logger: memoryLogger(),
+    });
+    for (const document of ['{ count(idempotencyKey: "k") }', 'mutation { set(n: 1, idempotencyKey: "k") }']) {
+      const result = await runner.execute({ document, caller });
+      assert.equal(result.errors?.[0]?.extensions['code'], 'BAD_USER_INPUT', document);
+    }
+    assert.deepEqual(calls, []);
+    assert.equal(transactions.length, 0);
+  });
+
+  it('refuses an empty key or one over 255 characters as bad input, before any transaction opens', async () => {
+    const { sql, transactions } = fakeSql();
+    const runner = await createCommandRunner({
+      typeDefs: [framework, sdl],
+      handlers: { count: () => 1, add: () => 1, remove: () => 1, more: () => 1, set: () => 1 },
+      sql,
+      serviceName: 'svc',
+      logger: memoryLogger(),
+    });
+    for (const key of ['', 'k'.repeat(256)]) {
+      const result = await runner.execute({ document: 'mutation ($k: String) { add(n: 1, idempotencyKey: $k) }', variables: { k: key }, caller });
+      assert.equal(result.errors?.[0]?.extensions['code'], 'BAD_USER_INPUT');
+      assert.equal(result.errors?.[0]?.message, 'idempotencyKey must be 1 to 255 characters.');
+    }
+    assert.equal(transactions.length, 0);
+  });
+
+  it('refuses to start without a usable key table, unless no mutation takes a key', async () => {
+    const { sql } = fakeSql({ keyTableReady: false });
+    const handlers = { count: () => 1, add: () => 1, remove: () => 1, more: () => 1, set: () => 1 };
+    await assert.rejects(
+      createCommandRunner({ typeDefs: [framework, sdl], handlers, sql, serviceName: 'svc', logger: memoryLogger() }),
+      (error: unknown) => error instanceof ServiceDefinitionError && /idempotency_key table/.test(error.problems[0]!),
+    );
+    await createCommandRunner({
+      typeDefs: [framework, 'enum Role { STAFF } type Query { a: Int @allow(roles: [STAFF]) } type Mutation { set(n: Int!): Int @effect(kind: WRITE, idempotent: true) @allow(roles: [STAFF]) }'],
+      handlers: { a: () => 1, set: () => 1 },
+      sql,
+      serviceName: 'svc',
+      logger: memoryLogger(),
+    });
   });
 });
 

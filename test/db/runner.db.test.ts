@@ -5,6 +5,7 @@ import {
   badInput,
   createCommandRunner,
   decodeId,
+  IDEMPOTENCY_KEY_TABLE_SQL,
   newId,
   loadTypeDefs,
   newWireId,
@@ -41,7 +42,7 @@ describe('the runner against Postgres', () => {
 
   before(async () => {
     db = await createTestDatabase('runner');
-    await db.migrate(notesTable(ROLES.service));
+    await db.migrate(notesTable(ROLES.service) + IDEMPOTENCY_KEY_TABLE_SQL.replaceAll(':service_login', ROLES.service));
     sql = db.connect(ROLES.service);
     superuser = db.connect(ROLES.superuser);
     runner = await createCommandRunner({ typeDefs, handlers, sql, serviceName: 'notes', logger });

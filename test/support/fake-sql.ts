@@ -2,7 +2,9 @@
 // answers pg-tenant-guard's own queries the way Postgres would (the scope it
 // sets reads back unchanged, the same transaction throughout, nothing left on
 // the connection, no wall gaps unless asked), and records each tenant
-// transaction with how it ended. Every other query returns no rows.
+// transaction with how it ended. A query on the pool itself is the runner's
+// check of the idempotency key table, answered ready unless told otherwise.
+// Every other query returns no rows.
 //
 // It tells the guard's queries apart by what they carry rather than by their
 // text, so a rewording in the guard doesn't break it: the wall check's query
@@ -26,6 +28,8 @@ export interface FakeSqlOptions {
   wallGaps?: { check_name: string; object: string; detail: string | null }[];
   /** Changes what the guard reads back at the end of the work, as if the work had changed the scope. */
   endState?: (state: Record<string, unknown>) => Record<string, unknown>;
+  /** What the startup check of the idempotency key table finds. Ready by default. */
+  keyTableReady?: boolean;
 }
 
 const isOpening = (values: readonly unknown[]) =>
@@ -33,7 +37,9 @@ const isOpening = (values: readonly unknown[]) =>
 
 export function fakeSql(options: FakeSqlOptions = {}) {
   const transactions: FakeTransaction[] = [];
-  const sql = {
+  // Queries on the pool itself: only the runner's startup check of the idempotency key table.
+  const pool = (_strings: TemplateStringsArray, ..._values: unknown[]) => Promise.resolve([{ ready: options.keyTableReady ?? true }]);
+  const sql = Object.assign(pool, {
     async begin(mode: string, fn: (tx: unknown) => Promise<unknown>) {
       // Only tenant transactions are recorded, not the startup wall check's own.
       const record: FakeTransaction = { mode, settings: [], outcome: 'open' };
@@ -73,7 +79,7 @@ export function fakeSql(options: FakeSqlOptions = {}) {
         throw error;
       }
     },
-  };
+  });
   return { sql: sql as unknown as Sql, transactions };
 }
 

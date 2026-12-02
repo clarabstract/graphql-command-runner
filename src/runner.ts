@@ -11,6 +11,7 @@ import {
 import type { Sql, TransactionSql } from 'postgres';
 import { assertTenantWall, tenantTransaction, type WallCheckOptions } from 'pg-tenant-guard';
 import { CALLER_KEY, callerProblem, type Caller } from './caller.ts';
+import { IDEMPOTENCY_KEY, checkKey, keyTableProblem, runOncePerKey } from './idempotency.ts';
 import { decodeId } from './ids.ts';
 import { MASKED_MESSAGE, ServiceDefinitionError, badInput, internalError, isBadInputRefusal, notAllowed, outcomeError } from './errors.ts';
 import { oneOperationProblem } from './one-operation.ts';
@@ -192,6 +193,10 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
   if (problems.length) throw new ServiceDefinitionError(problems);
 
   await assertTenantWall(sql, options.wallCheck);
+  if (operations.some((op) => op.takesKey)) {
+    const keyTable = await keyTableProblem(sql);
+    if (keyTable) throw new ServiceDefinitionError([keyTable]);
+  }
 
   const scopes: Record<OperationKind, string> = { query: `${serviceName}:read`, mutation: `${serviceName}:write` };
 
@@ -220,21 +225,26 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
       const callerRoles = [...new Set(caller.roles.filter((r): r is string => typeof r === 'string' && roles.has(r)))];
       if (!callerRoles.some((r) => op.allow.includes(r))) throw notAllowed(op.name);
 
-      const args = decodeArguments(op.field.args, rawArgs);
+      // The handler never sees the key.
+      const { [IDEMPOTENCY_KEY]: key, ...args } = decodeArguments(op.field.args, rawArgs);
+      if (key != null) checkKey(key);
       const tenantId = decodeId(caller.tenantId)!;
       const userId = decodeId(caller.userId)!;
       try {
         const scope = { tenantId, userId, roles: callerRoles, readOnly: op.kind === 'query' };
         return await tenantTransaction(sql, scope, async (tx) => {
-          let result = await handler({ args, tx, caller: { userId, roles: callerRoles }, operation: { name: op.name, kind: op.kind } });
-          if (op.declaresErrors && result !== null && typeof result === 'object' && !Object.hasOwn(result, 'errors')) {
-            result = { ...result, errors: [] };
-          }
-          const output = prepareOutput(schema, op.field.type, result, op.name);
-          if (op.declaresErrors && ((output as { errors?: unknown[] }).errors?.length ?? 0) > 0) {
-            throw new DeclaredErrorRollback(output);
-          }
-          return output;
+          const run = async () => {
+            let result = await handler({ args, tx, caller: { userId, roles: callerRoles }, operation: { name: op.name, kind: op.kind } });
+            if (op.declaresErrors && result !== null && typeof result === 'object' && !Object.hasOwn(result, 'errors')) {
+              result = { ...result, errors: [] };
+            }
+            const output = prepareOutput(schema, op.field.type, result, op.name);
+            if (op.declaresErrors && ((output as { errors?: unknown[] }).errors?.length ?? 0) > 0) {
+              throw new DeclaredErrorRollback(output);
+            }
+            return output;
+          };
+          return typeof key === 'string' ? runOncePerKey(tx, { tenantId, userId, key, operation: op.name, args }, run) : run();
         });
       } catch (error) {
         if (error instanceof DeclaredErrorRollback) return error.payload;
