@@ -53,7 +53,7 @@ with IDs in wire form. `document` is text or an already parsed
 | `createCommandRunner(options)` | Resolves to `{ schema, operations, contextFor, execute, documentProblems }`, or rejects with `ServiceDefinitionError` / `TenantWallError`. Options: `typeDefs`, `handlers`, `sql`, `serviceName`, and optionally `logger` and `wallCheck` (`{ schemas? }`) |
 | `describeService(typeDefs)` | `{ schema, operations }` as `createCommandRunner` would serve them (framework scalars applied, `idempotencyKey` added, no resolvers), with no database or handlers: for build tools such as a contract generator. Throws `ServiceDefinitionError` naming every problem in the schema itself |
 | `execute({ document, variables?, operationName?, caller })` | The one in-process path. Resolves to a GraphQL `ExecutionResult`; never rejects |
-| `documentProblems(document)` | Why `execute` would refuse a document whoever sent it (doesn't parse, doesn't validate, not exactly one operation, more of a linked entity selected than its ID), one line each; empty if none. For a surface to check every document registered with it at startup |
+| `documentProblems(document)` | Why `execute` would refuse a document whoever sent it (doesn't parse or holds more than `MAX_DOCUMENT_TOKENS` tokens, doesn't validate, not exactly one operation, more of a linked entity selected than its ID, nested too deeply to read), one line each; empty if none. For a surface to check every document registered with it at startup |
 | `operations` | Frozen plain data, one entry per operation: `name`, `kind` (`'query' \| 'mutation'`), `description`, `allow`, `effect` (`'WRITE' \| 'DESTRUCTIVE' \| null`), `idempotent`, `responseDocument`, `nullIsNotFound` (the result is a nullable entity, so null means nothing was found in the tenant) |
 | `OUTCOME_CODES`, `outcomeCode(outcome, surface)` | The framework's code table, below |
 | `NOT_FOUND_TYPENAME`, `NOT_FOUND_MESSAGE` | `'NotFound'`, and `'Nothing was found in this tenant.'`: the error every surface but GraphQL answers for a null entity result |
@@ -63,6 +63,7 @@ with IDs in wire form. `document` is text or an already parsed
 | `decodeId`, `encodeId`, `isWireId`, `newId`, `newWireId` | IDs: UUIDv7 inside, 26 lowercase Crockford base32 characters on the wire |
 | `parseDateText`, `parseDateTimeText`, `parseDecimalText` | The wire forms of the framework scalars, for surfaces that need them |
 | `RESERVED_ARGUMENT_NAMES` | `idempotencyKey`, `tenant` |
+| `MAX_DOCUMENT_TOKENS`, `DOCUMENT_TOO_DEEP` | 10,000: the most tokens a document given as text may hold; and the message for a document nested too deeply to read. For a server that parses or validates documents itself before calling `execute`: see "Document size" |
 | `isEntityType(schema, type)` | Whether an object type is an entity (`@spec(path: "entities.<entity>")`): the rule by which the generated response sends a link inside an entity as its ID |
 | `responseShape(schema, responseDocument)`, `withLinksAsIds(shape, value)` | The shape of an operation's generated response, and a value `execute` returned for it with each link turned from `{ id }` into the linked entity's bare ID: the plain result every surface but GraphQL sends |
 | `Logger`, `consoleLogger`, `neverThrowingLogger(logger)`, `errorDetails(error)` | The logger shape the runner, surfaces and host write to; the console one used by default; one whose failures are dropped instead of thrown; and what to log about something thrown (name, message, stack, postgres.js fields, cause) |
@@ -129,9 +130,22 @@ otherwise. No message text is read.
   (each spread), `__typename` beside an operation, and a field marked
   `@skip`. `documentProblems` applies the same rule, so a surface can refuse
   to start on a registered document that breaks it.
+- **Document size:** a document given as text is parsed with a limit of
+  `MAX_DOCUMENT_TOKENS` (10,000) tokens, and one over it is
+  `BAD_USER_INPUT` (graphql-js's message, which names the limit). A real
+  document here runs one operation and is a few hundred tokens at most; the
+  limit bounds what a caller's text can make the runner parse and validate.
+  It doesn't bound nesting on its own (2,500 levels fit in it, and how deep
+  is too deep depends on the stack left), so a document whose parsing or
+  checking runs out of stack is also `BAD_USER_INPUT`, `The document is
+  nested too deeply.`, and logs nothing. A document given already parsed
+  has no token limit: whoever parsed it applies one.
 - **A link gives only the ID:** a link is an entity reached from inside
   another entity (`Booking.room`, or a list of them), on GraphQL as on
-  every other surface. `execute` refuses, as `BAD_USER_INPUT` and before
+  every other surface. A field inside an entity whose type is an interface
+  or union that an entity belongs to is a link too. A declared error of the
+  operation's result is not inside that result, even when the result is an
+  entity itself. `execute` refuses, as `BAD_USER_INPUT` and before
   any handler runs or any transaction opens, a document whose selection on
   a link holds anything but `id` and `__typename`: another field or a
   deeper link, written plainly, under an alias, or through an inline or

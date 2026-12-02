@@ -16,7 +16,7 @@ import {
 } from 'graphql';
 import { decodeId, encodeId } from './ids.ts';
 import { badInput, InvalidResultError } from './errors.ts';
-import { isEntityType } from './response-documents.ts';
+import { positionOf, resultPosition, type Position } from './link-positions.ts';
 
 // Arguments in: wire-form IDs become UUIDs before a handler sees them.
 
@@ -61,9 +61,8 @@ function invalid(path: string, why: string): never {
   throw new InvalidResultError(`The handler's result doesn't fit the schema at ${path}: ${why}`);
 }
 
-function prepareObject(schema: GraphQLSchema, type: GraphQLObjectType, value: unknown, path: string, insideEntity: boolean): Record<string, unknown> {
-  const entity = isEntityType(schema, type);
-  if (entity && insideEntity) {
+function prepareObject(schema: GraphQLSchema, type: GraphQLObjectType, value: unknown, path: string, at: Position): Record<string, unknown> {
+  if (at.link) {
     // A link. The handler gives the linked entity's ID, or an object carrying it; only the ID goes on.
     const id = encodeId(value !== null && typeof value === 'object' ? (value as { id?: unknown }).id : value);
     if (id === undefined) invalid(path, `expected the linked ${type.name}'s ID (a UUID), or an object with it as id`);
@@ -75,7 +74,7 @@ function prepareObject(schema: GraphQLSchema, type: GraphQLObjectType, value: un
   for (const [name, field] of Object.entries(type.getFields())) {
     // Fields that take arguments would need resolvers of their own; none are served yet.
     if (field.args.length > 0) continue;
-    out[name] = prepareOutput(schema, field.type, source[name], `${path}.${name}`, insideEntity || entity);
+    out[name] = prepareOutput(schema, field.type, source[name], `${path}.${name}`, positionOf(schema, type, field, at));
   }
   return out;
 }
@@ -87,15 +86,15 @@ function prepareObject(schema: GraphQLSchema, type: GraphQLObjectType, value: un
  * given as its ID or as an object carrying its `id`) as `{ id }` alone.
  * Throws `InvalidResultError` if it doesn't fit.
  */
-export function prepareOutput(schema: GraphQLSchema, type: GraphQLOutputType, value: unknown, path: string, insideEntity = false): unknown {
+export function prepareOutput(schema: GraphQLSchema, type: GraphQLOutputType, value: unknown, path: string, at: Position = resultPosition(type)): unknown {
   if (isNonNullType(type)) {
     if (value === null || value === undefined) invalid(path, 'missing, but the schema says it is never null');
-    return prepareOutput(schema, type.ofType, value, path, insideEntity);
+    return prepareOutput(schema, type.ofType, value, path, at);
   }
   if (value === null || value === undefined) return null;
   if (isListType(type)) {
     if (!Array.isArray(value)) invalid(path, 'expected a list');
-    return value.map((v, i) => prepareOutput(schema, type.ofType, v, `${path}[${i}]`, insideEntity));
+    return value.map((v, i) => prepareOutput(schema, type.ofType, v, `${path}[${i}]`, at));
   }
   if (isScalarType(type)) {
     if (type.name === 'ID') {
@@ -121,8 +120,8 @@ export function prepareOutput(schema: GraphQLSchema, type: GraphQLOutputType, va
     if (typeof typename !== 'string') invalid(path, `a ${type.name} needs a __typename naming its member type`);
     const concrete = schema.getType(typename);
     if (!isObjectType(concrete) || !schema.isSubType(type, concrete)) invalid(path, `${typename} is not a member of ${type.name}`);
-    return prepareObject(schema, concrete, value, path, insideEntity);
+    return prepareObject(schema, concrete, value, path, at);
   }
-  if (isObjectType(type)) return prepareObject(schema, type, value, path, insideEntity);
+  if (isObjectType(type)) return prepareObject(schema, type, value, path, at);
   return invalid(path, `unsupported type ${String(type)}`);
 }

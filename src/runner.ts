@@ -19,7 +19,8 @@ import { linkProblem } from './link-selections.ts';
 import { consoleLogger, errorDetails, type Logger } from './logging.ts';
 import { oneOperationProblem } from './one-operation.ts';
 import { OUTCOME_CODES } from './outcomes.ts';
-import { generateResponseDocument, isEntityType } from './response-documents.ts';
+import { isEntityType } from './link-positions.ts';
+import { generateResponseDocument } from './response-documents.ts';
 import { applyFrameworkScalars } from './scalars.ts';
 import { buildServiceSchema, declaredRoles, readOperations, type Effect, type Operation, type OperationKind } from './schema.ts';
 import { decodeArguments, prepareOutput } from './values.ts';
@@ -119,6 +120,23 @@ export interface CommandRunner {
    */
   documentProblems(document: string | DocumentNode): string[];
 }
+
+/**
+ * The most tokens a document sent as text may hold; past it, parsing stops
+ * and the document is bad input. A document here runs one operation, and the
+ * largest a service is likely to register is a few hundred tokens, so this is
+ * far above any real one; it keeps the work a caller's text can ask for small
+ * next to what the body limit alone would let through.
+ */
+export const MAX_DOCUMENT_TOKENS = 10_000;
+
+/**
+ * What a caller is told when a document nests so deeply that reading it runs
+ * out of stack. The token limit doesn't rule that out (some 2,500 levels of
+ * nesting fit in it), and no fixed limit can: how deep is too deep depends on
+ * the stack left.
+ */
+export const DOCUMENT_TOO_DEEP = 'The document is nested too deeply.';
 
 class DeclaredErrorRollback extends Error {
   readonly payload: unknown;
@@ -336,37 +354,50 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
     return { ...result, errors };
   }
 
+  /**
+   * Why a parsed document is refused whoever sent it: it doesn't validate,
+   * doesn't run exactly one operation, reads past a link, or nests too deeply
+   * to be read. Empty when it may run. Throws what graphql-js throws for
+   * something that isn't a document.
+   */
+  function refusals(document: DocumentNode): readonly GraphQLError[] {
+    try {
+      const invalid = validate(schema!, document);
+      if (invalid.length) return invalid;
+      const problem = oneOperationProblem(document) ?? linkProblem(schema!, document);
+      return problem ? [badInput(problem)] : [];
+    } catch (error) {
+      if (error instanceof RangeError) return [badInput(DOCUMENT_TOO_DEEP)];
+      throw error;
+    }
+  }
+
   function documentProblems(document: string | DocumentNode): string[] {
     let parsed: DocumentNode;
     try {
-      parsed = typeof document === 'string' ? parse(document) : document;
+      parsed = typeof document === 'string' ? parse(document, { maxTokens: MAX_DOCUMENT_TOKENS }) : document;
     } catch (error) {
-      return [`it doesn't parse: ${error instanceof Error ? error.message : String(error)}`];
+      return [`it doesn't parse: ${error instanceof RangeError ? DOCUMENT_TOO_DEEP : error instanceof Error ? error.message : String(error)}`];
     }
-    let invalid: readonly GraphQLError[];
     try {
-      invalid = validate(schema!, parsed);
+      return refusals(parsed).map((e) => e.message);
     } catch {
       return ['it is not a GraphQL document'];
     }
-    if (invalid.length) return invalid.map((e) => e.message);
-    const problem = oneOperationProblem(parsed) ?? linkProblem(schema!, parsed);
-    return problem ? [problem] : [];
   }
 
   async function execute(request: ExecuteRequest): Promise<ExecutionResult> {
     let document: DocumentNode;
     try {
-      document = typeof request.document === 'string' ? parse(request.document) : request.document;
+      document = typeof request.document === 'string' ? parse(request.document, { maxTokens: MAX_DOCUMENT_TOKENS }) : request.document;
     } catch (error) {
-      return { errors: [badInput(error instanceof GraphQLError ? error.message : 'The document could not be parsed.')] };
+      const message = error instanceof GraphQLError ? error.message : error instanceof RangeError ? DOCUMENT_TOO_DEEP : 'The document could not be parsed.';
+      return { errors: [badInput(message)] };
     }
     try {
-      const invalid = validate(schema!, document);
-      if (invalid.length) return finish({ errors: invalid });
       // Before anything runs: no handler is called and no transaction opens.
-      const refused = oneOperationProblem(document) ?? linkProblem(schema!, document);
-      if (refused) return { errors: [badInput(refused)] };
+      const refused = refusals(document);
+      if (refused.length) return finish({ errors: refused });
       const result = await graphqlExecute({
         schema: schema!,
         document,

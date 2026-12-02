@@ -1,5 +1,4 @@
 import {
-  getDirectiveValues,
   getNullableType,
   isEnumType,
   isInterfaceType,
@@ -16,7 +15,8 @@ import {
   type GraphQLOutputType,
   type GraphQLSchema,
 } from 'graphql';
-import { declaredErrorsField, type Operation } from './schema.ts';
+import { positionOf, resultPosition, type Position } from './link-positions.ts';
+import type { Operation } from './schema.ts';
 
 // One rule, from the schema alone, for the fields every surface but GraphQL
 // returns for an operation:
@@ -28,28 +28,6 @@ import { declaredErrorsField, type Operation } from './schema.ts';
 // - fields that take arguments are left out;
 // - the payload's declared errors come with `__typename` and each member's fields.
 // A shape not every surface can carry faithfully is a startup problem.
-
-/** A type exposes an entity when it carries `@spec(path: "entities.<entity>")`, as the operation spec format says. */
-const ENTITY_PATH = /^entities\.[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
-// Asked of every object in every result, so each type is worked out once.
-const entityTypes = new WeakMap<GraphQLObjectType, boolean>();
-
-export function isEntityType(schema: GraphQLSchema, type: GraphQLObjectType): boolean {
-  let entity = entityTypes.get(type);
-  if (entity === undefined) {
-    entity = false;
-    const spec = schema.getDirective('spec');
-    try {
-      const values = spec && type.astNode ? (getDirectiveValues(spec, type.astNode) as { path?: unknown } | undefined) : undefined;
-      entity = typeof values?.path === 'string' && ENTITY_PATH.test(values.path);
-    } catch {
-      // An invalid @spec marks nothing.
-    }
-    entityTypes.set(type, entity);
-  }
-  return entity;
-}
 
 interface Walk {
   schema: GraphQLSchema;
@@ -63,7 +41,7 @@ function refuse(walk: Walk, path: string, what: string): string {
 }
 
 /** The selection set for a value of `type` at `path`, or '' for a leaf. */
-function selectType(walk: Walk, type: GraphQLOutputType, path: string, insideEntity: boolean, stack: readonly GraphQLObjectType[]): string {
+function selectType(walk: Walk, type: GraphQLOutputType, path: string, at: Position, stack: readonly GraphQLObjectType[]): string {
   let t = getNullableType(type) as GraphQLOutputType;
   if (isListType(t)) {
     const item = t.ofType as GraphQLOutputType;
@@ -75,24 +53,16 @@ function selectType(walk: Walk, type: GraphQLOutputType, path: string, insideEnt
   if (isUnionType(t)) return refuse(walk, path, `a union (${t.name})`);
   if (isInterfaceType(t)) return refuse(walk, path, `an interface (${t.name})`);
   if (!isObjectType(t)) return refuse(walk, path, `an unsupported type (${String(t)})`);
-  return selectObject(walk, t, path, insideEntity, stack, false);
+  return selectObject(walk, t, path, at, stack);
 }
 
-function selectObject(
-  walk: Walk,
-  type: GraphQLObjectType,
-  path: string,
-  insideEntity: boolean,
-  stack: readonly GraphQLObjectType[],
-  isPayload: boolean,
-): string {
+function selectObject(walk: Walk, type: GraphQLObjectType, path: string, at: Position, stack: readonly GraphQLObjectType[]): string {
   const s = walk.schema;
   if (type === s.getQueryType() || type === s.getMutationType() || type === s.getSubscriptionType()) {
     walk.problems.push(`${walk.operation}'s generated response would reach the root type ${type.name} at ${path}, so one document could run several operations`);
     return '';
   }
-  const entity = isEntityType(walk.schema, type);
-  if (entity && insideEntity) {
+  if (at.link) {
     const id = type.getFields()['id'];
     // A link is sent as its entity's ID, so the ID must always be there: `id: ID!`.
     if (!id || !isNonNullType(id.type) || id.type.ofType !== walk.schema.getType('ID')) {
@@ -101,29 +71,29 @@ function selectObject(
     return '{ id }';
   }
   if (stack.includes(type)) return refuse(walk, path, `${type.name} inside itself`);
-  const errorsField = isPayload ? declaredErrorsField(type, walk.schema) : undefined;
   const parts: string[] = [];
   for (const field of Object.values(type.getFields())) {
     if (field.args.length > 0) continue;
     const fieldPath = `${path}.${field.name}`;
-    if (field === errorsField) {
-      parts.push(`${field.name} ${selectDeclaredErrors(walk, field.type, fieldPath)}`);
+    const position = positionOf(walk.schema, type, field, at);
+    if (position.declaredErrors) {
+      parts.push(`${field.name} ${selectDeclaredErrors(walk, field.type, fieldPath, position)}`);
       continue;
     }
-    const sub = selectType(walk, field.type, fieldPath, insideEntity || entity, [...stack, type]);
+    const sub = selectType(walk, field.type, fieldPath, position, [...stack, type]);
     parts.push(sub ? `${field.name} ${sub}` : field.name);
   }
   if (parts.length === 0) return refuse(walk, path, `${type.name}, which has no field without arguments`);
   return `{ ${parts.join(' ')} }`;
 }
 
-function selectDeclaredErrors(walk: Walk, type: GraphQLOutputType, path: string): string {
+function selectDeclaredErrors(walk: Walk, type: GraphQLOutputType, path: string, at: Position): string {
   const list = getNullableType(type);
   if (!isListType(list) || !isNonNullType(list.ofType)) return refuse(walk, path, 'a list whose items may be null');
   const union = list.ofType.ofType;
   if (!isUnionType(union)) return refuse(walk, path, 'declared errors that are not a union');
   const members = union.getTypes().map((member) => {
-    const fields = selectObject(walk, member, `${path}(${member.name})`, false, [], false);
+    const fields = selectObject(walk, member, `${path}(${member.name})`, at, []);
     return `... on ${member.name} ${fields}`;
   });
   return `{ __typename ${members.join(' ')} }`;
@@ -142,10 +112,7 @@ function variableType(arg: GraphQLArgument): string {
 export function generateResponseDocument(schema: GraphQLSchema, operation: Operation): { document?: string; problems: string[] } {
   const walk: Walk = { schema, operation: operation.name, problems: [] };
   const { field } = operation;
-  const result = getNullableType(field.type) as GraphQLOutputType;
-  const selection = isObjectType(result)
-    ? selectObject(walk, result, field.name, false, [], operation.declaresErrors)
-    : selectType(walk, field.type, field.name, false, []);
+  const selection = selectType(walk, field.type, field.name, resultPosition(field.type), []);
   if (walk.problems.length > 0) return { problems: walk.problems };
 
   const variables = field.args.map((a) => `$${a.name}: ${variableType(a)}`).join(', ');

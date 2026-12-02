@@ -17,7 +17,13 @@ import {
   type OperationDefinitionNode,
   type SelectionSetNode,
 } from 'graphql';
-import { isEntityType } from './response-documents.ts';
+import { isEntityType } from './link-positions.ts';
+
+// This walk keeps its own rule rather than `positionOf`, so what the other
+// surfaces send stays byte for byte what it was. The two differ in one place:
+// a declared error of a result that is itself an entity counts here as inside
+// that entity, so an entity held by such an error is sent as its ID though the
+// generated document selects it in full.
 
 export type ResponseShape = { nullable: boolean } & (
   | { kind: 'leaf'; type: GraphQLLeafType }

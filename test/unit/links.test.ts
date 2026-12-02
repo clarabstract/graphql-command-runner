@@ -7,16 +7,20 @@ import { linkProblem } from '../../src/link-selections.ts';
 import { SCHEMA_FILES } from '../fixtures/notes/service.ts';
 import { fakeSql, memoryLogger } from '../support/fake-sql.ts';
 
-// Bookings link to rooms (one, one that may be null, a list, and one through
-// a value type); rooms link to a building.
+// Bookings link to rooms (one, one that may be null, a list, one through a
+// value type, and through an interface and a union on fields that take
+// arguments); rooms link to a building. A hold is an entity that declares
+// errors, one of which is an entity too.
 const typeDefs = [
   await readFile(SCHEMA_FILES[0]!, 'utf8'),
   `
   enum Role { STAFF }
   type Building @spec(path: "entities.building") { id: ID! name: String! }
-  type Room @spec(path: "entities.room") { id: ID! code: String! building: Building! }
+  interface Node { id: ID! }
+  union Thing = Room | Building
+  type Room implements Node @spec(path: "entities.room") { id: ID! code: String! building: Building! }
   type Stay @spec(path: "value-types.stay") { room: Room! nights: Int! }
-  type Booking @spec(path: "entities.booking") { id: ID! room: Room! backup: Room neighbours: [Room!]! stay: Stay }
+  type Booking @spec(path: "entities.booking") { id: ID! room: Room! backup: Room neighbours: [Room!]! stay: Stay related(n: Int): Node things(n: Int): [Thing!] }
   type BookingPage { items: [Booking!]! next: Cursor }
   type Query {
     booking: Booking @allow(roles: [STAFF])
@@ -25,7 +29,11 @@ const typeDefs = [
   }
   type Mutation {
     holdRoom(taken: Boolean!): HoldRoomPayload! @effect(kind: WRITE, idempotent: true) @allow(roles: [STAFF])
+    reserve(clash: String): Hold! @effect(kind: WRITE, idempotent: true) @allow(roles: [STAFF])
   }
+  type Hold @spec(path: "entities.hold") { id: ID! room: Room errors: [ReserveError!]! }
+  union ReserveError = Conflict | RoomTaken
+  type Conflict implements Error @spec(path: "entities.conflict") { id: ID! message: String! room: Room! }
   type HoldRoomPayload { booking: Booking errors: [HoldRoomError!]! }
   union HoldRoomError = RoomTaken
   type RoomTaken implements Error { message: String! booking: Booking! }
@@ -33,7 +41,7 @@ const typeDefs = [
 ];
 
 const uuid = (n: number) => `01900000-0000-7000-8000-00000000000${n}`;
-const [B1, R1, R2, R3, K1] = [1, 2, 3, 4, 5].map(uuid) as [string, string, string, string, string];
+const [B1, R1, R2, R3, K1, H1, C1] = [1, 2, 3, 4, 5, 6, 7].map(uuid) as [string, string, string, string, string, string, string];
 const wire = (id: string) => encodeId(id)!;
 
 const caller: Caller = { userId: wire(uuid(8)), tenantId: wire(uuid(9)), roles: ['STAFF'], scopes: ['rooms:read', 'rooms:write'] };
@@ -51,6 +59,12 @@ function handlersReturning(room: (id: string) => unknown): Record<string, Handle
     room: () => ({ id: R1, code: 'A', building: room === bareRoom ? B1 : { id: B1, name: 'North' } }),
     holdRoom: ({ args }) =>
       args.taken ? { booking: null, errors: [declaredError('RoomTaken', { message: 'Taken.', booking: booking() })] } : { booking: booking() },
+    reserve: ({ args }) =>
+      args.clash === 'conflict'
+        ? { id: H1, room: null, errors: [declaredError('Conflict', { id: C1, message: 'Clash.', room: room(R2) })] }
+        : args.clash === 'taken'
+          ? { id: H1, room: null, errors: [declaredError('RoomTaken', { message: 'Taken.', booking: booking() })] }
+          : { id: H1, room: room(R2) },
   };
 }
 
@@ -90,6 +104,19 @@ describe('what a handler may return for a link', () => {
         data: { holdRoom: { booking: null, errors: [{ __typename: 'RoomTaken', message: 'Taken.', booking: bookingAsIds }] } },
       });
     });
+
+    it(`gives a declared error that is an entity in full, though the result declaring it is an entity too, when the handler returns ${form}`, async () => {
+      const { runner } = await setup(handlersReturning(room));
+      const document = 'mutation($clash: String) { reserve(clash: $clash) { id room { id } errors { __typename ... on Conflict { id message room { id } } ... on RoomTaken { message booking { id room { id } } } } } }';
+      const hold = { id: wire(H1), room: null };
+      assert.deepEqual(json(await runner.execute({ document, caller })), { data: { reserve: { id: wire(H1), room: { id: wire(R2) }, errors: [] } } });
+      assert.deepEqual(json(await runner.execute({ document, variables: { clash: 'conflict' }, caller })), {
+        data: { reserve: { ...hold, errors: [{ __typename: 'Conflict', id: wire(C1), message: 'Clash.', room: { id: wire(R2) } }] } },
+      });
+      assert.deepEqual(json(await runner.execute({ document, variables: { clash: 'taken' }, caller })), {
+        data: { reserve: { ...hold, errors: [{ __typename: 'RoomTaken', message: 'Taken.', booking: { id: wire(K1), room: { id: wire(R1) } } }] } },
+      });
+    });
   }
 
   it('gives null for a nullable link the handler returned as null or left out', async () => {
@@ -109,9 +136,11 @@ describe('what a handler may return for a link', () => {
   it('sends nothing else the handler returned for a linked entity', async () => {
     const { runner } = await setup(handlersReturning((id) => ({ ...wholeRoom(id), code: 'SECRET-CODE', extra: 'SECRET-EXTRA' })));
     for (const op of runner.operations) {
-      const result = await runner.execute({ document: op.responseDocument, variables: { taken: true }, caller });
-      assert.equal(result.errors, undefined);
-      assert.doesNotMatch(JSON.stringify(result), /SECRET|North/, op.name);
+      for (const clash of ['conflict', 'taken']) {
+        const result = await runner.execute({ document: op.responseDocument, variables: { taken: true, clash }, caller });
+        assert.equal(result.errors, undefined);
+        assert.doesNotMatch(JSON.stringify(result), /SECRET|North/, op.name);
+      }
     }
   });
 
@@ -151,22 +180,29 @@ describe('the other surfaces’ results', () => {
   // What `execute` returned for each generated response document, with
   // `withLinksAsIds` applied, before a handler could return a bare ID.
   // Captured by running this test on the commit before; the IDs are fixed.
-  const [b1, r1, r2, r3, k1] = ['01j0000000e008000000000001', '01j0000000e008000000000002', '01j0000000e008000000000003', '01j0000000e008000000000004', '01j0000000e008000000000005'];
+  const [b1, r1, r2, r3, k1, h1, c1] = [1, 2, 3, 4, 5, 6, 7].map((n) => `01j0000000e00800000000000${n}`);
   const rawBooking = `{"id":"${k1}","room":{"id":"${r1}"},"backup":{"id":"${r2}"},"neighbours":[{"id":"${r2}"},{"id":"${r3}"}],"stay":{"room":{"id":"${r3}"},"nights":2}}`;
   const plainBooking = `{"id":"${k1}","room":"${r1}","backup":"${r2}","neighbours":["${r2}","${r3}"],"stay":{"room":"${r3}","nights":2}}`;
   const BEFORE: Record<string, string> = {
-    booking: `{"data":{"booking":${rawBooking}}}
-${plainBooking}`,
-    bookings: `{"data":{"bookings":{"items":[${rawBooking}],"next":null}}}
-{"items":[${plainBooking}],"next":null}`,
-    room: `{"data":{"room":{"id":"${r1}","code":"A","building":{"id":"${b1}"}}}}
-{"id":"${r1}","code":"A","building":"${b1}"}`,
-    holdRoom: `{"data":{"holdRoom":{"booking":${rawBooking},"errors":[]}}}
-{"booking":${plainBooking},"errors":[]}`,
+    booking: `{"data":{"booking":${rawBooking}}}\n${plainBooking}`,
+    bookings: `{"data":{"bookings":{"items":[${rawBooking}],"next":null}}}\n{"items":[${plainBooking}],"next":null}`,
+    room: `{"data":{"room":{"id":"${r1}","code":"A","building":{"id":"${b1}"}}}}\n{"id":"${r1}","code":"A","building":"${b1}"}`,
+    holdRoom: `{"data":{"holdRoom":{"booking":${rawBooking},"errors":[]}}}\n{"booking":${plainBooking},"errors":[]}`,
     'holdRoom refused':
-      `{"data":{"holdRoom":{"booking":null,"errors":[{"__typename":"RoomTaken","message":"Taken.","booking":${rawBooking}}]}}}
-` +
+      `{"data":{"holdRoom":{"booking":null,"errors":[{"__typename":"RoomTaken","message":"Taken.","booking":${rawBooking}}]}}}\n` +
       `{"booking":null,"errors":[{"__typename":"RoomTaken","message":"Taken.","booking":${plainBooking}}]}`,
+    reserve: `{"data":{"reserve":{"id":"${h1}","room":{"id":"${r2}"},"errors":[]}}}\n{"id":"${h1}","room":"${r2}","errors":[]}`,
+    'reserve conflict':
+      `{"data":{"reserve":{"id":"${h1}","room":null,"errors":[{"__typename":"Conflict","id":"${c1}","message":"Clash.","room":{"id":"${r2}"}}]}}}\n` +
+      `{"id":"${h1}","room":null,"errors":[{"__typename":"Conflict","id":"${c1}","message":"Clash.","room":"${r2}"}]}`,
+    // As it was: `responseShape` counts a declared error of an entity result as inside that entity, so the booking is an ID here though the document selects it in full.
+    'reserve taken':
+      `{"data":{"reserve":{"id":"${h1}","room":null,"errors":[{"__typename":"RoomTaken","message":"Taken.","booking":${rawBooking}}]}}}\n` +
+      `{"id":"${h1}","room":null,"errors":[{"__typename":"RoomTaken","message":"Taken.","booking":"${k1}"}]}`,
+  };
+  const CASES: Record<string, [label: string, variables: Record<string, unknown>][]> = {
+    holdRoom: [['', { taken: false }], [' refused', { taken: true }]],
+    reserve: [['', {}], [' conflict', { clash: 'conflict' }], [' taken', { clash: 'taken' }]],
   };
 
   for (const [form, room] of [['whole linked entities', wholeRoom], ['bare IDs', bareRoom]] as const) {
@@ -174,11 +210,11 @@ ${plainBooking}`,
       const { runner } = await setup(handlersReturning(room));
       const seen: Record<string, string> = {};
       for (const op of runner.operations) {
-        for (const taken of op.name === 'holdRoom' ? [false, true] : [undefined]) {
-          const result = await runner.execute({ document: op.responseDocument, variables: taken === undefined ? {} : { taken }, caller });
+        for (const [label, variables] of CASES[op.name] ?? [['', {}]]) {
+          const result = await runner.execute({ document: op.responseDocument, variables, caller });
           const raw = JSON.stringify(result);
           const plain = JSON.stringify(withLinksAsIds(responseShape(runner.schema, op.responseDocument), result.data?.[op.name]));
-          seen[`${op.name}${taken ? ' refused' : ''}`] = `${raw}\n${plain}`;
+          seen[`${op.name}${label}`] = `${raw}\n${plain}`;
         }
       }
       assert.deepEqual(seen, BEFORE);
@@ -206,6 +242,13 @@ describe('a document that reads past a link', () => {
     ['a link inside a page', '{ bookings { items { room { code } } } }', /Booking\.room.*\bcode\b/],
     ['a link inside a payload', 'mutation { holdRoom(taken: false) { booking { room { code } } } }', /Booking\.room.*\bcode\b/],
     ['a link inside a declared error', 'mutation { holdRoom(taken: true) { errors { ... on RoomTaken { booking { room { code } } } } } }', /Booking\.room.*\bcode\b/],
+    ['a link of an entity that declares errors', 'mutation { reserve { room { code } } }', /Hold\.room.*\bcode\b/],
+    ['a link of a declared error that is an entity', 'mutation { reserve { errors { ... on Conflict { message room { code } } } } }', /Conflict\.room.*\bcode\b/],
+    ['a link inside a declared error of an entity', 'mutation { reserve { errors { ... on RoomTaken { booking { room { code } } } } } }', /Booking\.room.*\bcode\b/],
+    ['a link held as an interface, through a fragment on the entity', '{ booking { related(n: 1) { ... on Room { code } } } }', /Booking\.related.*\bcode\b/],
+    ['a link held as an interface, through nested fragments', '{ booking { related(n: 1) { id ... on Node { ...R } } } } fragment R on Room { building { id } }', /Booking\.related.*\bbuilding\b/],
+    ['a link held as a union', '{ booking { things(n: 1) { ... on Room { code } } } }', /Booking\.things.*\bcode\b/],
+    ['a link held as a union, by another member', '{ booking { things(n: 1) { ... on Room { id } ... on Building { name } } } }', /Booking\.things.*\bname\b/],
   ];
 
   for (const [what, document, names] of REFUSED) {
@@ -241,6 +284,9 @@ describe('a document that reads past a link', () => {
       '{ room { id code building { id } } }',
       '{ bookings { next items { id room { id } } } }',
       'mutation { holdRoom(taken: true) { booking { id room { id } } errors { __typename ... on RoomTaken { message booking { id stay { nights room { id } } } } } } }',
+      'mutation { reserve(clash: "conflict") { id room { id } errors { __typename ... on Error { message } ... on Conflict { id message room { id } } } } }',
+      'mutation { reserve(clash: "taken") { errors { ... on RoomTaken { booking { id stay { nights } room { id } } } } } }',
+      '{ booking { related(n: 1) { id __typename ... on Room { id } } things(n: 1) { __typename ... on Room { id } ... on Building { id } } } }',
     ]) {
       assert.deepEqual(runner.documentProblems(document), [], document);
       assert.equal((await runner.execute({ document, caller })).errors, undefined, document);
