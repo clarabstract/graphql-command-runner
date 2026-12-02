@@ -56,8 +56,14 @@ describe('operations as plain data', () => {
       allow: ['MEMBER'],
       effect: 'WRITE',
       idempotent: false,
+      nullIsNotFound: false,
     });
     assert.equal(typeof responseDocument, 'string');
+    // Null means not found only for a nullable entity: not a nullable scalar or value type.
+    assert.deepEqual(
+      Object.fromEntries(['note', 'notes', 'adminReport', 'scalarValues', 'writeFromQuery'].map((name) => [name, byName[name]!.nullIsNotFound])),
+      { note: true, notes: false, adminReport: false, scalarValues: false, writeFromQuery: true },
+    );
     assert.equal(byName['removeNote']!.effect, 'DESTRUCTIVE');
     assert.equal(byName['markNoteRead']!.idempotent, true);
     assert.deepEqual({ effect: byName['notes']!.effect, idempotent: byName['notes']!.idempotent, kind: byName['notes']!.kind }, { effect: null, idempotent: false, kind: 'query' });

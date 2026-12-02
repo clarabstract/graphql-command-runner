@@ -1,6 +1,7 @@
 import {
   GraphQLError,
   execute as graphqlExecute,
+  isObjectType,
   parse,
   validate,
   type DocumentNode,
@@ -14,9 +15,10 @@ import { CALLER_KEY, callerProblem, type Caller } from './caller.ts';
 import { IDEMPOTENCY_KEY, checkKey, keyTableProblem, runOncePerKey } from './idempotency.ts';
 import { decodeId } from './ids.ts';
 import { MASKED_MESSAGE, ServiceDefinitionError, badInput, internalError, isBadInputRefusal, notAllowed, outcomeError } from './errors.ts';
+import { consoleLogger, errorDetails, type Logger } from './logging.ts';
 import { oneOperationProblem } from './one-operation.ts';
 import { OUTCOME_CODES } from './outcomes.ts';
-import { generateResponseDocument } from './response-documents.ts';
+import { generateResponseDocument, isEntityType } from './response-documents.ts';
 import { applyFrameworkScalars } from './scalars.ts';
 import { buildServiceSchema, declaredRoles, readOperations, type Effect, type Operation, type OperationKind } from './schema.ts';
 import { decodeArguments, prepareOutput } from './values.ts';
@@ -48,16 +50,6 @@ export type Handler<Args = any> = (context: HandlerContext<Args>) => unknown;
 export function declaredError<F extends { message: string }>(typename: string, fields: F): F & { __typename: string } {
   return { __typename: typename, ...fields };
 }
-
-export interface Logger {
-  error(message: string, details?: Record<string, unknown>): void;
-  warn(message: string, details?: Record<string, unknown>): void;
-}
-
-const consoleLogger: Logger = {
-  error: (message, details) => console.error(message, details ?? ''),
-  warn: (message, details) => console.warn(message, details ?? ''),
-};
 
 export interface CommandRunnerOptions {
   /** SDL sources: the service's schema and the framework's declarations. See `loadTypeDefs`. */
@@ -94,6 +86,12 @@ export interface OperationInfo {
   readonly idempotent: boolean;
   /** The generated GraphQL document every surface but GraphQL runs. Its variables are the operation's arguments. */
   readonly responseDocument: string;
+  /**
+   * Whether a null result means nothing in the tenant has the ID asked for:
+   * true when the result is a nullable entity. Any other null result (a
+   * nullable list, scalar, enum or value type) is an ordinary success.
+   */
+  readonly nullIsNotFound: boolean;
 }
 
 export interface CommandRunner {
@@ -124,17 +122,6 @@ class DeclaredErrorRollback extends Error {
     super('declared error');
     this.payload = payload;
   }
-}
-
-function errorDetails(error: unknown): Record<string, unknown> {
-  if (!(error instanceof Error)) return { error };
-  const out: Record<string, unknown> = { name: error.name, message: error.message, stack: error.stack };
-  for (const key of ['code', 'detail', 'hint', 'constraint_name', 'table_name', 'column_name', 'schema_name', 'where', 'query']) {
-    const v = (error as unknown as Record<string, unknown>)[key];
-    if (v !== undefined) out[key] = v;
-  }
-  if (error.cause !== undefined) out['cause'] = errorDetails(error.cause);
-  return out;
 }
 
 const KNOWN_GRAPHQL_CODES = new Set<unknown>(Object.values(OUTCOME_CODES).map((row) => row.graphql));
@@ -185,7 +172,7 @@ function prepareService(typeDefs: readonly string[]): PreparedService {
   return { schema, operations, roles, responseDocuments, problems };
 }
 
-function operationInfo(operations: readonly Operation[], responseDocuments: ReadonlyMap<string, string>): readonly OperationInfo[] {
+function operationInfo(schema: GraphQLSchema, operations: readonly Operation[], responseDocuments: ReadonlyMap<string, string>): readonly OperationInfo[] {
   return Object.freeze(
     operations.map((op) =>
       Object.freeze({
@@ -196,6 +183,7 @@ function operationInfo(operations: readonly Operation[], responseDocuments: Read
         effect: op.effect,
         idempotent: op.idempotent,
         responseDocument: responseDocuments.get(op.name)!,
+        nullIsNotFound: isObjectType(op.field.type) && isEntityType(schema, op.field.type),
       }),
     ),
   );
@@ -217,7 +205,7 @@ export interface ServiceDescription {
 export function describeService(typeDefs: readonly string[]): ServiceDescription {
   const { schema, operations, responseDocuments, problems } = prepareService(typeDefs);
   if (!schema || problems.length) throw new ServiceDefinitionError(problems);
-  return { schema, operations: operationInfo(operations, responseDocuments) };
+  return { schema, operations: operationInfo(schema, operations, responseDocuments) };
 }
 
 /**
@@ -392,7 +380,7 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
 
   return {
     schema,
-    operations: operationInfo(operations, responseDocuments),
+    operations: operationInfo(schema, operations, responseDocuments),
     contextFor,
     execute,
     documentProblems,

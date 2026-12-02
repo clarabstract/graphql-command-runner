@@ -39,6 +39,9 @@ const BY_GRAPHQL_CODE = new Map<unknown, Outcome>(OUTCOMES.map((o) => [OUTCOME_C
 /** The type name of the framework's own declared error, which is the `notFound` outcome. */
 export const NOT_FOUND_TYPENAME = 'NotFound';
 
+/** The message of the NotFound every surface but GraphQL answers for a null entity result (`nullIsNotFound`). */
+export const NOT_FOUND_MESSAGE = 'Nothing in this tenant has that ID.';
+
 interface ErrorLike {
   readonly extensions?: { readonly [key: string]: unknown } | undefined;
 }
@@ -62,20 +65,27 @@ interface ResultLike {
   readonly data?: Readonly<Record<string, unknown>> | null | undefined;
 }
 
+/** What `outcomeOf` reads of an operation: an `OperationInfo` from the runner fits. */
+interface OperationLike {
+  readonly name: string;
+  readonly nullIsNotFound: boolean;
+}
+
 /**
  * The outcome of a result from running one operation's generated response
  * document, or `undefined` when it succeeded. An error outside the payload
- * wins; a null result (a query for one record that found none) is
- * `notFound`; otherwise the first declared error in the payload's `errors`
- * list decides between `notFound` and `declaredError`.
+ * wins; a null result is `notFound` when the operation's result is a
+ * nullable entity (a query for one record that found none), and a success
+ * otherwise; else the first declared error in the payload's `errors` list
+ * decides between `notFound` and `declaredError`.
  */
-export function outcomeOf(result: ResultLike, operationName: string): Outcome | undefined {
+export function outcomeOf(result: ResultLike, operation: OperationLike): Outcome | undefined {
   const first = result.errors?.[0];
   if (first) return outcomeOfError(first);
-  if (result.data === undefined || result.data === null || !Object.hasOwn(result.data, operationName)) return 'internal';
-  const payload = result.data[operationName];
+  if (result.data === undefined || result.data === null || !Object.hasOwn(result.data, operation.name)) return 'internal';
+  const payload = result.data[operation.name];
   // A query for one record answers null when nothing in the tenant has that ID.
-  if (payload === null) return 'notFound';
+  if (payload === null) return operation.nullIsNotFound ? 'notFound' : undefined;
   if (typeof payload === 'object' && !Array.isArray(payload)) {
     const errors = (payload as { errors?: unknown }).errors;
     if (Array.isArray(errors) && errors.length > 0) return outcomeOfDeclaredError(errors[0] as { __typename?: unknown });

@@ -65,11 +65,12 @@ describe('the outcome code table', () => {
 
 describe('classifying what execute returns', () => {
   const doc = (name: string) => async () => (await setup()).operations.find((op) => op.name === name)!.responseDocument;
+  const op = (runner: Awaited<ReturnType<typeof setup>>, name: string) => runner.operations.find((o) => o.name === name)!;
 
   it('a success', async () => {
     const runner = await setup({ addNote: () => ({ note: { id: newId(), body: 'b', colour: 'RED', authorId: newId() } }) });
     const result = await runner.execute({ document: await doc('addNote')(), variables: { body: 'b', colour: 'RED' }, caller: member });
-    assert.equal(outcomeOf(result, 'addNote'), undefined);
+    assert.equal(outcomeOf(result, op(runner, 'addNote')), undefined);
   });
 
   it('a declared error, and NotFound, from the payload', async () => {
@@ -77,19 +78,30 @@ describe('classifying what execute returns', () => {
       addNote: () => ({ note: null, errors: [{ __typename: 'BodyTaken', message: 'taken', note: { id: newId(), body: 'b', colour: 'RED', authorId: newId() } }] }),
     });
     const taken = await runner.execute({ document: await doc('addNote')(), variables: { body: 'b', colour: 'RED' }, caller: member });
-    assert.equal(outcomeOf(taken, 'addNote'), 'declaredError');
+    assert.equal(outcomeOf(taken, op(runner, 'addNote')), 'declaredError');
     const payload = (taken.data as Record<string, { errors: Record<string, unknown>[] }>)['addNote']!;
     assert.deepEqual(Object.keys(payload.errors[0]!).sort(), ['__typename', 'message', 'note'], 'the type name and its fields');
 
     const gone = await runner.execute({ document: await doc('removeNote')(), variables: { id: newWireId() }, caller: member });
-    assert.equal(outcomeOf(gone, 'removeNote'), 'notFound');
+    assert.equal(outcomeOf(gone, op(runner, 'removeNote')), 'notFound');
   });
 
   it('a query for one record that finds none is not found', async () => {
     const runner = await setup({ note: () => null });
     const result = await runner.execute({ document: await doc('note')(), variables: { id: newWireId() }, caller: member });
     assert.deepEqual({ ...result.data }, { note: null });
-    assert.equal(outcomeOf(result, 'note'), 'notFound');
+    assert.equal(outcomeOf(result, op(runner, 'note')), 'notFound');
+  });
+
+  it('a null result that is not an entity is a success carrying null', async () => {
+    const admin: Caller = { ...member, roles: ['ADMIN'] };
+    const runner = await setup({ adminReport: () => null, scalarValues: () => null });
+    const report = await runner.execute({ document: await doc('adminReport')(), caller: admin });
+    assert.deepEqual({ ...report.data }, { adminReport: null });
+    assert.equal(outcomeOf(report, op(runner, 'adminReport')), undefined);
+    const amounts = await runner.execute({ document: await doc('scalarValues')(), caller: member });
+    assert.deepEqual({ ...amounts.data }, { scalarValues: null });
+    assert.equal(outcomeOf(amounts, op(runner, 'scalarValues')), undefined);
   });
 
   it('not allowed, bad input and internal, each with its code from the table', async () => {
@@ -103,7 +115,7 @@ describe('classifying what execute returns', () => {
     ];
     for (const [request, name, expected] of cases) {
       const result = await runner.execute(request);
-      assert.equal(outcomeOf(result, name), expected, String(request.document));
+      assert.equal(outcomeOf(result, op(runner, name)), expected, String(request.document));
       for (const error of result.errors ?? []) {
         assert.equal(error.extensions['code'], OUTCOME_CODES[expected as 'internal'].graphql);
       }

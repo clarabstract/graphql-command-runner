@@ -54,15 +54,18 @@ with IDs in wire form. `document` is text or an already parsed
 | `describeService(typeDefs)` | `{ schema, operations }` as `createCommandRunner` would serve them (framework scalars applied, `idempotencyKey` added, no resolvers), with no database or handlers: for build tools such as a contract generator. Throws `ServiceDefinitionError` naming every problem in the schema itself |
 | `execute({ document, variables?, operationName?, caller })` | The one in-process path. Resolves to a GraphQL `ExecutionResult`; never rejects |
 | `documentProblems(document)` | Why `execute` would refuse a document whoever sent it (doesn't parse, doesn't validate, not exactly one operation), one line each; empty if none. For a surface to check every document registered with it at startup |
-| `operations` | Frozen plain data, one entry per operation: `name`, `kind` (`'query' \| 'mutation'`), `description`, `allow`, `effect` (`'WRITE' \| 'DESTRUCTIVE' \| null`), `idempotent`, `responseDocument` |
+| `operations` | Frozen plain data, one entry per operation: `name`, `kind` (`'query' \| 'mutation'`), `description`, `allow`, `effect` (`'WRITE' \| 'DESTRUCTIVE' \| null`), `idempotent`, `responseDocument`, `nullIsNotFound` (the result is a nullable entity, so null means nothing in the tenant has that ID) |
 | `OUTCOME_CODES`, `outcomeCode(outcome, surface)` | The framework's code table, below |
-| `outcomeOf(result, operationName)`, `outcomeOfError(error)`, `outcomeOfDeclaredError(error)` | Which outcome a result, an error or a declared error is |
+| `NOT_FOUND_TYPENAME`, `NOT_FOUND_MESSAGE` | `'NotFound'`, and `'Nothing in this tenant has that ID.'`: the error every surface but GraphQL answers for a null entity result |
+| `outcomeOf(result, operation)`, `outcomeOfError(error)`, `outcomeOfDeclaredError(error)` | Which outcome a result, an error or a declared error is |
 | `declaredError(typename, fields)` | Builds an entry for a payload's `errors` list |
 | `badInput(message)` | An error a handler throws to refuse its arguments as bad input: rolled back, sent with `message` and the bad-input code |
 | `decodeId`, `encodeId`, `isWireId`, `newId`, `newWireId` | IDs: UUIDv7 inside, 26 lowercase Crockford base32 characters on the wire |
 | `parseDateText`, `parseDateTimeText`, `parseDecimalText` | The wire forms of the framework scalars, for surfaces that need them |
 | `RESERVED_ARGUMENT_NAMES` | `idempotencyKey`, `tenant` |
 | `isEntityType(schema, type)` | Whether an object type is an entity (`@spec(path: "entities.<entity>")`): the rule by which the generated response sends a link inside an entity as its ID |
+| `responseShape(schema, responseDocument)`, `withLinksAsIds(shape, value)` | The shape of an operation's generated response, and a value `execute` returned for it with each link turned from `{ id }` into the linked entity's bare ID: the plain result every surface but GraphQL sends |
+| `Logger`, `consoleLogger`, `neverThrowingLogger(logger)`, `errorDetails(error)` | The logger shape the runner, surfaces and host write to; the console one used by default; one whose failures are dropped instead of thrown; and what to log about something thrown (name, message, stack, postgres.js fields, cause) |
 | `IDEMPOTENCY_KEY_TABLE_SQL` | The key table, for the service's migration: see "Idempotency keys" |
 | `CALLER_KEY`, `contextFor(caller)` | The GraphQL context that carries the caller, for a server that calls graphql-js on `schema` itself |
 | `MASKED_MESSAGE` | `Unexpected error.` |
@@ -88,10 +91,11 @@ codes are only for use outside a payload. The runner itself raises only
 **Telling outcomes apart:** every error in a result from `execute` carries
 one of the table's GraphQL codes in `extensions.code`, and nothing else
 does, so `outcomeOfError` reads it back. For a result of an operation's
-generated response document, `outcomeOf(result, name)` gives the outcome,
-or `undefined` for success: an error outside the payload wins; a null
-result (a query for one record that found nothing in the tenant) is
-`notFound`; otherwise the first entry of the payload's `errors` list is
+generated response document, `outcomeOf(result, operation)` (an entry of
+`operations`) gives the outcome, or `undefined` for success: an error
+outside the payload wins; a null result is `notFound` when the operation's
+result is a nullable entity (a query for one record that found nothing in
+the tenant) and a success carrying null otherwise; else the first entry of the payload's `errors` list is
 `notFound` when its `__typename` is `NotFound` and `declaredError`
 otherwise. No message text is read.
 
