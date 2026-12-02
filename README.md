@@ -175,8 +175,11 @@ take one; sending one is bad input. A handler never sees the key.
   (IDs as UUIDs, scalars normalised).
 - Two calls with the same key at once: the second's insert waits on the
   first's row, then finds its result once it commits, or runs itself if it
-  rolled back. This relies on the default `READ COMMITTED` isolation.
-- A key is 1 to 255 characters; anything else is `BAD_USER_INPUT`. Keys are
+  rolled back. This relies on the default `READ COMMITTED` isolation:
+  under a login whose default isolation is repeatable read or stricter,
+  concurrent duplicates run the handler once, but the waiting callers get an
+  internal error instead of the first result.
+- A key is 1 to 255 characters with no NUL; anything else is `BAD_USER_INPUT`. Keys are
   kept for good.
 
 The runner doesn't migrate databases: include `IDEMPOTENCY_KEY_TABLE_SQL` in

@@ -75,10 +75,10 @@ export async function keyTableProblem(sql: Sql): Promise<string | undefined> {
   );
 }
 
-/** Refuses a key that is empty or too long to keep, before anything runs. */
+/** Refuses a key that is empty, too long to keep or holds a NUL (which Postgres text can't), before anything runs. */
 export function checkKey(key: unknown): asserts key is string {
-  if (typeof key !== 'string' || key.length === 0 || key.length > MAX_KEY_LENGTH) {
-    throw badInput(`${IDEMPOTENCY_KEY} must be 1 to ${MAX_KEY_LENGTH} characters.`);
+  if (typeof key !== 'string' || key.length === 0 || key.length > MAX_KEY_LENGTH || key.includes('\0')) {
+    throw badInput(`${IDEMPOTENCY_KEY} must be 1 to ${MAX_KEY_LENGTH} characters, none of them NUL.`);
   }
 }
 

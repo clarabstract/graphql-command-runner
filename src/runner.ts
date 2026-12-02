@@ -193,7 +193,7 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
   if (problems.length) throw new ServiceDefinitionError(problems);
 
   await assertTenantWall(sql, options.wallCheck);
-  if (operations.some((op) => op.takesKey)) {
+  if (operations.some((op) => op.kind === 'mutation' && !op.idempotent)) {
     const keyTable = await keyTableProblem(sql);
     if (keyTable) throw new ServiceDefinitionError([keyTable]);
   }

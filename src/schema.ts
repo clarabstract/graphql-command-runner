@@ -17,7 +17,7 @@ import {
   type GraphQLObjectType,
   type GraphQLSchema,
 } from 'graphql';
-import { IDEMPOTENCY_KEY, withIdempotencyKeys } from './idempotency.ts';
+import { withIdempotencyKeys } from './idempotency.ts';
 
 /** Reads SDL files, such as a service's `schema.graphql` and `framework.graphql`. */
 export async function loadTypeDefs(files: readonly string[]): Promise<string[]> {
@@ -88,8 +88,6 @@ export interface Operation {
   effect: Effect | null;
   /** `@effect(idempotent:)`: false for a query. */
   idempotent: boolean;
-  /** Whether it takes the framework's idempotency key: a mutation not declared idempotent. */
-  takesKey: boolean;
   field: GraphQLField<unknown, unknown>;
   /** Whether the result is a payload with a declared `errors` list. */
   declaresErrors: boolean;
@@ -174,7 +172,6 @@ export function readOperations(schema: GraphQLSchema): { operations: Operation[]
         allow,
         effect: kind === 'mutation' ? (effectValues?.kind ?? null) : null,
         idempotent: kind === 'mutation' ? (effectValues?.idempotent ?? false) : false,
-        takesKey: field.args.some((a) => a.name === IDEMPOTENCY_KEY),
         field,
         declaresErrors: payloadDeclaresErrors(field, schema),
       });

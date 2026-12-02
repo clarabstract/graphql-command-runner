@@ -380,7 +380,7 @@ describe('idempotency keys', () => {
     assert.equal(transactions.length, 0);
   });
 
-  it('refuses an empty key or one over 255 characters as bad input, before any transaction opens', async () => {
+  it('refuses an empty key, one over 255 characters or one holding a NUL as bad input, before any transaction opens', async () => {
     const { sql, transactions } = fakeSql();
     const runner = await createCommandRunner({
       typeDefs: [framework, sdl],
@@ -389,10 +389,10 @@ describe('idempotency keys', () => {
       serviceName: 'svc',
       logger: memoryLogger(),
     });
-    for (const key of ['', 'k'.repeat(256)]) {
+    for (const key of ['', 'k'.repeat(256), 'a\u0000b']) {
       const result = await runner.execute({ document: 'mutation ($k: String) { add(n: 1, idempotencyKey: $k) }', variables: { k: key }, caller });
       assert.equal(result.errors?.[0]?.extensions['code'], 'BAD_USER_INPUT');
-      assert.equal(result.errors?.[0]?.message, 'idempotencyKey must be 1 to 255 characters.');
+      assert.equal(result.errors?.[0]?.message, 'idempotencyKey must be 1 to 255 characters, none of them NUL.');
     }
     assert.equal(transactions.length, 0);
   });
