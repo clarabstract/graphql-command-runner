@@ -10,8 +10,7 @@
 // reads `server_version_num`; the opening query is the one sent with the
 // guard's setting names as values; every other query the guard sends itself
 // (through `tx.unsafe`) reads the state back, and gets the scope as set, with
-// every column the guard reads (no temporary schema, so the guard sends no
-// count of temporary objects).
+// every column the guard reads.
 import type { Sql } from 'postgres';
 import { SETTINGS } from 'pg-tenant-guard';
 
@@ -19,8 +18,6 @@ export interface FakeTransaction {
   mode: string;
   /** The values pg-tenant-guard set: name, value, name, value, name, value. */
   settings: unknown[];
-  /** The search_path the guard pinned. */
-  searchPath: unknown;
   outcome: 'committed' | 'rolled back' | 'open';
 }
 
@@ -39,9 +36,9 @@ export function fakeSql(options: FakeSqlOptions = {}) {
   const sql = {
     async begin(mode: string, fn: (tx: unknown) => Promise<unknown>) {
       // Only tenant transactions are recorded, not the startup wall check's own.
-      const record: FakeTransaction = { mode, settings: [], searchPath: undefined, outcome: 'open' };
+      const record: FakeTransaction = { mode, settings: [], outcome: 'open' };
       let scope: Record<string, unknown> | undefined;
-      // Handlers' own queries, and the wall check's set_config of its search_path.
+      // Handlers' own queries, and the wall check's version query.
       const tx = (strings: TemplateStringsArray, ..._values: unknown[]) =>
         strings.join('').includes('server_version_num')
           ? Promise.resolve([{ num: 180000, version: '18.0' }])
@@ -50,21 +47,13 @@ export function fakeSql(options: FakeSqlOptions = {}) {
         if (text.includes('check_name')) return Promise.resolve(options.wallGaps ?? []);
         if (!scope && isOpening(values)) {
           record.settings = values.slice(0, 6);
-          record.searchPath = values[6];
           transactions.push(record);
           scope = {
             tenant_id: values[1],
             user_id: values[3],
             roles: values[5],
-            search_path: values[6],
-            session_tenant_id: null,
-            session_user_id: null,
-            session_roles: null,
-            db_role: 'service',
-            login: 'service',
-            read_only: mode === 'read only' ? 'on' : 'off',
             xact_start: '1764633600.123456',
-            temp_schema: false,
+            temp_tables: 0,
             held_cursors: 0,
           };
           return Promise.resolve([{ ...scope }]);

@@ -68,18 +68,7 @@ export interface CommandRunnerOptions {
   /** The service's name, which its scopes start with: `<name>:read` and `<name>:write`. */
   serviceName: string;
   logger?: Logger;
-  /**
-   * The service's schemas, in the order a handler's unqualified names are
-   * looked up in them. Every transaction pins `search_path` to `pg_catalog`,
-   * then these, then `pg_temp`. Each must exist, and the startup wall check
-   * refuses a login whose own `search_path` names a schema left out of them.
-   * Defaults to `['public']`.
-   */
-  searchPath?: readonly string[];
-  /**
-   * Which schemas the startup wall check covers. Every non-system schema by
-   * default; a list given here must include every schema in `searchPath`.
-   */
+  /** Which schemas the startup wall check covers. Every non-system schema by default. */
   wallCheck?: WallCheckOptions;
 }
 
@@ -164,9 +153,6 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
   if (typeof serviceName !== 'string' || !/^[^\s:]+$/.test(serviceName)) {
     problems.push('serviceName must be a non-empty name with no spaces or colons');
   }
-  // Copied, so a change to the caller's array after startup changes nothing.
-  const searchPath: readonly string[] = Array.isArray(options.searchPath) ? Object.freeze([...options.searchPath]) : (options.searchPath ?? ['public']);
-  problems.push(...searchPathProblems(searchPath, options.wallCheck));
   const built = buildServiceSchema(options.typeDefs);
   problems.push(...built.problems);
   const schema = built.schema;
@@ -205,13 +191,7 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
   }
   if (problems.length) throw new ServiceDefinitionError(problems);
 
-  const missingSchemas = await sql.begin('read only', (tx) => tx<{ name: string }[]>`
-    select name from unnest(${searchPath as string[]}::text[]) name
-    where not exists (select 1 from pg_catalog.pg_namespace n where n.nspname operator(pg_catalog.=) name)`);
-  if (missingSchemas.length) {
-    throw new ServiceDefinitionError([`searchPath names schemas that don't exist: ${missingSchemas.map((s) => s.name).join(', ')}`]);
-  }
-  await assertTenantWall(sql, { ...options.wallCheck, searchPath });
+  await assertTenantWall(sql, options.wallCheck);
 
   const scopes: Record<OperationKind, string> = { query: `${serviceName}:read`, mutation: `${serviceName}:write` };
 
@@ -255,7 +235,7 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
             throw new DeclaredErrorRollback(output);
           }
           return output;
-        }, { searchPath });
+        });
       } catch (error) {
         if (error instanceof DeclaredErrorRollback) return error.payload;
         // The handler refused its arguments; its writes were rolled back with the transaction.
@@ -360,23 +340,4 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
     execute,
     documentProblems,
   };
-}
-
-/** What's wrong with the `searchPath` setting, checked before anything is sent to the database. */
-function searchPathProblems(searchPath: unknown, wallCheck: WallCheckOptions | undefined): string[] {
-  if (!Array.isArray(searchPath)) return ['searchPath must be a list of schema names'];
-  const problems: string[] = [];
-  for (const schema of searchPath as unknown[]) {
-    if (typeof schema !== 'string' || schema.length === 0 || schema.length > 63 || schema.includes('\0')) {
-      problems.push(`searchPath entry ${JSON.stringify(schema)} is not a schema name`);
-    } else if (/^pg_(catalog|temp)$/i.test(schema)) {
-      problems.push(`searchPath must not name ${schema}: pg_catalog is always searched first and pg_temp last`);
-    }
-  }
-  const checked = wallCheck?.schemas;
-  if (checked) {
-    const unchecked = (searchPath as unknown[]).filter((s) => typeof s === 'string' && !checked.includes(s));
-    if (unchecked.length) problems.push(`the wall check doesn't cover these schemas in searchPath: ${unchecked.join(', ')}`);
-  }
-  return problems;
 }

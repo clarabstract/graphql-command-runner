@@ -24,8 +24,7 @@ import { createCommandRunner, loadTypeDefs, declaredError, badInput, newId } fro
 const runner = await createCommandRunner({
   typeDefs: await loadTypeDefs(['spec/schema.graphql', 'spec/framework.graphql']),
   serviceName: 'media-wishlist', // scopes: media-wishlist:read, media-wishlist:write
-  sql, // postgres.js, logged in as a role that owns no tables and is read-only by default
-  searchPath: ['public'], // optional; the service's schemas, this is the default
+  sql, // postgres.js, logged in as a role that owns no tables
   handlers: {
     async addItem({ args, tx }) {
       if (args.title.trim() === '') throw badInput('A title must not be blank.');
@@ -51,7 +50,7 @@ with IDs in wire form. `document` is text or an already parsed
 
 | Name | What it is |
 | --- | --- |
-| `createCommandRunner(options)` | Resolves to `{ schema, operations, contextFor, execute, documentProblems }`, or rejects with `ServiceDefinitionError` / `TenantWallError`. Options: `typeDefs`, `handlers`, `sql`, `serviceName`, and optionally `logger`, `searchPath` (the service's schemas, default `['public']`) and `wallCheck` (`{ schemas? }`) |
+| `createCommandRunner(options)` | Resolves to `{ schema, operations, contextFor, execute, documentProblems }`, or rejects with `ServiceDefinitionError` / `TenantWallError`. Options: `typeDefs`, `handlers`, `sql`, `serviceName`, and optionally `logger` and `wallCheck` (`{ schemas? }`) |
 | `execute({ document, variables?, operationName?, caller })` | The one in-process path. Resolves to a GraphQL `ExecutionResult`; never rejects |
 | `documentProblems(document)` | Why `execute` would refuse a document whoever sent it (doesn't parse, doesn't validate, not exactly one operation), one line each; empty if none. For a surface to check every document registered with it at startup |
 | `operations` | Frozen plain data, one entry per operation: `name`, `kind` (`'query' \| 'mutation'`), `description`, `allow`, `effect` (`'WRITE' \| 'DESTRUCTIVE' \| null`), `idempotent`, `responseDocument` |
@@ -108,15 +107,11 @@ otherwise. No message text is read.
   field's type, a union member, or through an interface it implements), a default value of a
   `Date`, `DateTime`, `Decimal` or `ID` isn't valid (an `ID` default must be 26
   Crockford base32 characters; the problem names the operation and argument), a non-null field below
-  the root takes arguments, or the schema has subscriptions, or `searchPath` isn't a list of
-  schema names, names a schema that doesn't exist, or names one a
-  `wallCheck.schemas` list leaves out. Then it runs pg-tenant-guard's wall
-  check, with `searchPath`, and refuses on any gap (`TenantWallError`), so
-  the database must meet what that check asks, including PostgreSQL 15 or
-  later, a login that is read-only by default, `TEMP` revoked from `PUBLIC`
-  and a login whose own `search_path` names no schema `searchPath` leaves
-  out (see pg-tenant-guard's README, which also says why a transaction-mode
-  connection pooler isn't supported).
+  the root takes arguments, or the schema has subscriptions. Then it runs
+  pg-tenant-guard's wall check and refuses on any gap (`TenantWallError`),
+  so the database must meet what that check asks, including PostgreSQL 15
+  or later (see pg-tenant-guard's README, which also says why a
+  transaction-mode connection pooler isn't supported).
 - **One operation per document:** `execute` refuses, as `BAD_USER_INPUT`,
   before any handler runs or any transaction opens, a document that doesn't
   hold exactly one operation definition selecting exactly one root field.
@@ -138,9 +133,8 @@ otherwise. No message text is read.
   A refusal is `PERMISSION_DENIED`, and no transaction opens.
 - **One transaction per operation:** the tenant, user and declared roles
   are set transaction-locally, so nothing carries over to the next
-  transaction on the connection, and `search_path` is pinned to
-  `pg_catalog`, then `searchPath`, then `pg_temp`. A query's transaction is
-  read-only.
+  transaction on the connection. A query's transaction is read-only.
+  Handlers find tables through the login's own `search_path`.
 - **Results** are checked against the schema inside the transaction, so a
   result that can't be sent rolls back instead of committing.
 - **Declared errors:** a payload whose `errors` list isn't empty is returned
@@ -215,8 +209,7 @@ The unit tests' stand-in for postgres.js (`test/support/fake-sql.ts`)
 answers pg-tenant-guard's own scope and wall queries. It tells them apart by
 the values they carry (the guard's setting names) and the wall query's
 `check_name` column, not by their text, but a new column the guard reads
-back still needs adding there. The test databases revoke `TEMP` from
-`PUBLIC` and the test login is read-only by default, as a service's must be.
+back still needs adding there.
 
 ## Design notes
 

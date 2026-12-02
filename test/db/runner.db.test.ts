@@ -8,7 +8,6 @@ import {
   newId,
   loadTypeDefs,
   newWireId,
-  ServiceDefinitionError,
   TenantWallError,
   type Caller,
   type CommandRunner,
@@ -191,22 +190,35 @@ describe('the runner against Postgres', () => {
       ['addNote', 'moved tenant', 'mutation { addNote(body: "moved tenant", colour: RED) { note { id } } }'],
       ['addNoteTwice', 'temp table', 'mutation { addNoteTwice(body: "temp table") { note { id } } }'],
     ] as const;
-    // The wall check refuses a login that may make temporary objects, so TEMP is granted only once the runner has
-    // started, to show the transaction's own check refusing one.
-    await db.asSuperuser(`GRANT TEMPORARY ON DATABASE ${db.name} TO ${ROLES.service}`);
-    try {
-      for (const [name, body, document] of cases) {
-        const before = logger.entries.length;
-        const result = await guarded.execute({ document, caller: alice });
-        assert.equal(result.errors?.[0]?.message, 'Unexpected error.', name);
-        assert.equal(result.errors?.[0]?.extensions['code'], 'INTERNAL_SERVER_ERROR', name);
-        assert.equal(await stored(body), 0, name);
-        const entry = logger.entries.slice(before).find((e) => e.message === `${name} failed`);
-        assert.equal((entry?.details?.['error'] as Record<string, unknown>)['name'], 'TenantTransactionError', name);
-      }
-    } finally {
-      await db.asSuperuser(`REVOKE TEMPORARY ON DATABASE ${db.name} FROM ${ROLES.service}`);
+    for (const [name, body, document] of cases) {
+      const before = logger.entries.length;
+      const result = await guarded.execute({ document, caller: alice });
+      assert.equal(result.errors?.[0]?.message, 'Unexpected error.', name);
+      assert.equal(result.errors?.[0]?.extensions['code'], 'INTERNAL_SERVER_ERROR', name);
+      assert.equal(await stored(body), 0, name);
+      const entry = logger.entries.slice(before).find((e) => e.message === `${name} failed`);
+      assert.equal((entry?.details?.['error'] as Record<string, unknown>)['name'], 'TenantTransactionError', name);
     }
+  });
+
+  it('keeps nothing a handler wrote before refusing its arguments as bad input', async () => {
+    const refusing = await createCommandRunner({
+      typeDefs,
+      sql,
+      serviceName: 'notes',
+      logger,
+      handlers: {
+        ...handlers,
+        async addNote({ tx, args }) {
+          await tx`insert into note (id, body, colour) values (${newId()}, ${args.body}, 'red')`;
+          throw badInput('That body is refused.');
+        },
+      },
+    });
+    const result = await refusing.execute({ document: ADD, variables: { body: 'refused input' }, caller: alice });
+    assert.equal(result.errors?.[0]?.extensions['code'], 'BAD_USER_INPUT');
+    assert.equal(result.errors?.[0]?.message, 'That body is refused.');
+    assert.equal(await stored('refused input'), 0);
   });
 
   it('runs the generated response document for an operation', async () => {
@@ -275,93 +287,5 @@ describe('the runner refuses to start against a database it can’t trust', () =
       createCommandRunner({ typeDefs, handlers, sql: db.connect(ROLES.superuser), serviceName: 'notes', logger: memoryLogger() }),
       (error: unknown) => error instanceof TenantWallError && error.gaps.some((g) => g.check === 'login_is_superuser'),
     );
-  });
-});
-
-describe('the runner in a schema of its own', () => {
-  let db: TestDatabase;
-  let superuser: Sql;
-  const logger = memoryLogger();
-  before(async () => {
-    db = await createTestDatabase('runner_schema');
-    await db.migrate(`CREATE SCHEMA app; GRANT USAGE ON SCHEMA app TO ${ROLES.service}; SET search_path = app;${notesTable(ROLES.service)}
-CREATE TABLE app.log (body text); GRANT INSERT ON app.log TO ${ROLES.service};`);
-    superuser = db.connect(ROLES.superuser);
-  });
-  after(async () => {
-    await db.drop();
-  });
-
-  const stored = async (body: string) => (await superuser`select count(*)::int n from app.note where body = ${body}`)[0]?.n;
-
-  it("finds the service's tables through the search path it is given, and only there", async () => {
-    const inApp = await createCommandRunner({ typeDefs, handlers, sql: db.connect(ROLES.service), serviceName: 'notes', logger, searchPath: ['app'] });
-    const added = await inApp.execute({ document: ADD, variables: { body: 'in app' }, caller: alice });
-    assert.equal(added.errors, undefined);
-    assert.equal(await stored('in app'), 1);
-    const inPublic = await createCommandRunner({ typeDefs, handlers, sql: db.connect(ROLES.service), serviceName: 'notes', logger });
-    const missed = await inPublic.execute({ document: '{ notes { body } }', caller: alice });
-    assert.equal(missed.errors?.[0]?.extensions['code'], 'INTERNAL_SERVER_ERROR');
-  });
-
-  it("refuses to start when the search path names a schema that doesn't exist", async () => {
-    await assert.rejects(
-      createCommandRunner({ typeDefs, handlers, sql: db.connect(ROLES.service), serviceName: 'notes', logger, searchPath: ['app', 'nowhere'] }),
-      (e: unknown) => e instanceof ServiceDefinitionError && e.problems.includes("searchPath names schemas that don't exist: nowhere"),
-    );
-  });
-
-  it('keeps nothing a handler wrote before refusing its arguments as bad input', async () => {
-    const runner = await createCommandRunner({
-      typeDefs,
-      sql: db.connect(ROLES.service),
-      serviceName: 'notes',
-      logger,
-      searchPath: ['app'],
-      handlers: {
-        ...handlers,
-        async addNote({ tx, args }) {
-          await tx`insert into note (id, body, colour) values (${newId()}, ${args.body}, 'red')`;
-          throw badInput('That body is refused.');
-        },
-      },
-    });
-    const result = await runner.execute({ document: ADD, variables: { body: 'refused input' }, caller: alice });
-    assert.equal(result.errors?.[0]?.extensions['code'], 'BAD_USER_INPUT');
-    assert.equal(result.errors?.[0]?.message, 'That body is refused.');
-    assert.equal(await stored('refused input'), 0);
-  });
-
-  it('keeps no write a handler makes after its own COMMIT, in a mutation or a query, since the login is read-only by default', async () => {
-    const runner = await createCommandRunner({
-      typeDefs,
-      sql: db.connect(ROLES.service),
-      serviceName: 'notes',
-      logger,
-      searchPath: ['app'],
-      handlers: {
-        ...handlers,
-        async addNote({ tx, args }) {
-          await tx.unsafe('commit');
-          // A table outside the wall, so only the read-only default stops the write.
-          await tx`insert into app.log (body) values (${args.body})`;
-          return { note: null };
-        },
-        async writeFromQuery({ tx, args }) {
-          await tx.unsafe('commit');
-          // A table outside the wall, so only the read-only default stops the write.
-          await tx`insert into app.log (body) values (${args.body})`;
-          return null;
-        },
-      },
-    });
-    const mutation = await runner.execute({ document: ADD, variables: { body: 'after commit, mutation' }, caller: alice });
-    const query = await runner.execute({ document: 'query { writeFromQuery(body: "after commit, query") { id } }', caller: alice });
-    for (const result of [mutation, query]) assert.equal(result.errors?.[0]?.extensions['code'], 'INTERNAL_SERVER_ERROR');
-    assert.equal((await superuser`select body from app.log`).length, 0);
-    for (const name of ['addNote', 'writeFromQuery']) {
-      const entry = logger.entries.findLast((e) => e.message === `${name} failed`);
-      assert.match(JSON.stringify(entry?.details), /25006/, 'the write after COMMIT failed as read-only');
-    }
   });
 });
