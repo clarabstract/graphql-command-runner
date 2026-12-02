@@ -78,6 +78,11 @@ function selectObject(
   stack: readonly GraphQLObjectType[],
   isPayload: boolean,
 ): string {
+  const s = walk.schema;
+  if (type === s.getQueryType() || type === s.getMutationType() || type === s.getSubscriptionType()) {
+    walk.problems.push(`${walk.operation}'s generated response would reach the root type ${type.name} at ${path}, so one document could run several operations`);
+    return '';
+  }
   const entity = isEntityType(walk.schema, type);
   if (entity && insideEntity) {
     const id = type.getFields()['id'];

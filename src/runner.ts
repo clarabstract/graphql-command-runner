@@ -12,7 +12,8 @@ import type { Sql, TransactionSql } from 'postgres';
 import { assertTenantWall, tenantTransaction, type WallCheckOptions } from 'pg-tenant-guard';
 import { CALLER_KEY, callerProblem, type Caller } from './caller.ts';
 import { decodeId } from './ids.ts';
-import { MASKED_MESSAGE, ServiceDefinitionError, badInput, internalError, notAllowed, outcomeError } from './errors.ts';
+import { MASKED_MESSAGE, ServiceDefinitionError, badInput, internalError, isBadInputRefusal, notAllowed, outcomeError } from './errors.ts';
+import { oneOperationProblem } from './one-operation.ts';
 import { OUTCOME_CODES } from './outcomes.ts';
 import { generateResponseDocument } from './response-documents.ts';
 import { applyFrameworkScalars } from './scalars.ts';
@@ -67,7 +68,16 @@ export interface CommandRunnerOptions {
   /** The service's name, which its scopes start with: `<name>:read` and `<name>:write`. */
   serviceName: string;
   logger?: Logger;
-  /** Which schemas the startup wall check covers. Every non-system schema by default. */
+  /**
+   * The service's schemas, in the order a handler's unqualified names are
+   * looked up in them. Every transaction pins `search_path` to these, then
+   * `pg_catalog`, then `pg_temp`. Each must exist. Defaults to `['public']`.
+   */
+  searchPath?: readonly string[];
+  /**
+   * Which schemas the startup wall check covers. Every non-system schema by
+   * default; a list given here must include every schema in `searchPath`.
+   */
   wallCheck?: WallCheckOptions;
 }
 
@@ -100,8 +110,20 @@ export interface CommandRunner {
   readonly operations: readonly OperationInfo[];
   /** The GraphQL context value carrying a caller, for servers that call graphql-js themselves. */
   contextFor(caller: Caller): Record<string, unknown>;
-  /** The one in-process entry point: runs a document for a caller and returns a result with internals masked. */
+  /**
+   * The one in-process entry point: runs a document for a caller and returns
+   * a result with internals masked. A document that doesn't parse or validate,
+   * or doesn't run exactly one operation, is refused as bad input before
+   * anything runs.
+   */
   execute(request: ExecuteRequest): Promise<ExecutionResult>;
+  /**
+   * Why `execute` would refuse `document` whoever sent it, one line each: it
+   * doesn't parse, doesn't validate against `schema`, or doesn't run exactly
+   * one operation. Empty when it would run. For a surface to check each
+   * document registered with it at startup, and refuse to start on any problem.
+   */
+  documentProblems(document: string | DocumentNode): string[];
 }
 
 class DeclaredErrorRollback extends Error {
@@ -140,6 +162,9 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
   if (typeof serviceName !== 'string' || !/^[^\s:]+$/.test(serviceName)) {
     problems.push('serviceName must be a non-empty name with no spaces or colons');
   }
+  // Copied, so a change to the caller's array after startup changes nothing.
+  const searchPath: readonly string[] = Array.isArray(options.searchPath) ? Object.freeze([...options.searchPath]) : (options.searchPath ?? ['public']);
+  problems.push(...searchPathProblems(searchPath, options.wallCheck));
   const built = buildServiceSchema(options.typeDefs);
   problems.push(...built.problems);
   const schema = built.schema;
@@ -178,6 +203,12 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
   }
   if (problems.length) throw new ServiceDefinitionError(problems);
 
+  const missingSchemas = await sql.begin('read only', (tx) => tx<{ name: string }[]>`
+    select name from unnest(${searchPath as string[]}::text[]) name
+    where not exists (select 1 from pg_catalog.pg_namespace n where n.nspname operator(pg_catalog.=) name)`);
+  if (missingSchemas.length) {
+    throw new ServiceDefinitionError([`searchPath names schemas that don't exist: ${missingSchemas.map((s) => s.name).join(', ')}`]);
+  }
   await assertTenantWall(sql, options.wallCheck);
 
   const scopes: Record<OperationKind, string> = { query: `${serviceName}:read`, mutation: `${serviceName}:write` };
@@ -211,7 +242,8 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
       const tenantId = decodeId(caller.tenantId)!;
       const userId = decodeId(caller.userId)!;
       try {
-        return await tenantTransaction(sql, { tenantId, userId, roles: callerRoles, readOnly: op.kind === 'query' }, async (tx) => {
+        const scope = { tenantId, userId, roles: callerRoles, readOnly: op.kind === 'query' };
+        return await tenantTransaction(sql, scope, async (tx) => {
           let result = await handler({ args, tx, caller: { userId, roles: callerRoles }, operation: { name: op.name, kind: op.kind } });
           if (op.declaresErrors && result !== null && typeof result === 'object' && !Object.hasOwn(result, 'errors')) {
             result = { ...result, errors: [] };
@@ -221,9 +253,11 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
             throw new DeclaredErrorRollback(output);
           }
           return output;
-        });
+        }, { searchPath });
       } catch (error) {
         if (error instanceof DeclaredErrorRollback) return error.payload;
+        // The handler refused its arguments; its writes were rolled back with the transaction.
+        if (isBadInputRefusal(error)) throw error;
         logger.error(`${op.name} failed`, { operation: op.name, kind: op.kind, error: errorDetails(error) });
         throw internalError();
       }
@@ -259,6 +293,24 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
     return { ...result, errors };
   }
 
+  function documentProblems(document: string | DocumentNode): string[] {
+    let parsed: DocumentNode;
+    try {
+      parsed = typeof document === 'string' ? parse(document) : document;
+    } catch (error) {
+      return [`it doesn't parse: ${error instanceof Error ? error.message : String(error)}`];
+    }
+    let invalid: readonly GraphQLError[];
+    try {
+      invalid = validate(schema!, parsed);
+    } catch {
+      return ['it is not a GraphQL document'];
+    }
+    if (invalid.length) return invalid.map((e) => e.message);
+    const problem = oneOperationProblem(parsed);
+    return problem ? [problem] : [];
+  }
+
   async function execute(request: ExecuteRequest): Promise<ExecutionResult> {
     let document: DocumentNode;
     try {
@@ -269,6 +321,9 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
     try {
       const invalid = validate(schema!, document);
       if (invalid.length) return finish({ errors: invalid });
+      // Before anything runs: no handler is called and no transaction opens.
+      const oneOperation = oneOperationProblem(document);
+      if (oneOperation) return { errors: [badInput(oneOperation)] };
       const result = await graphqlExecute({
         schema: schema!,
         document,
@@ -301,5 +356,25 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
     operations: Object.freeze(operationInfo),
     contextFor,
     execute,
+    documentProblems,
   };
+}
+
+/** What's wrong with the `searchPath` setting, checked before anything is sent to the database. */
+function searchPathProblems(searchPath: unknown, wallCheck: WallCheckOptions | undefined): string[] {
+  if (!Array.isArray(searchPath)) return ['searchPath must be a list of schema names'];
+  const problems: string[] = [];
+  for (const schema of searchPath as unknown[]) {
+    if (typeof schema !== 'string' || schema.length === 0 || schema.length > 63 || schema.includes('\0')) {
+      problems.push(`searchPath entry ${JSON.stringify(schema)} is not a schema name`);
+    } else if (/^pg_(catalog|temp)$/i.test(schema)) {
+      problems.push(`searchPath must not name ${schema}: pg_catalog and pg_temp always come after the service's schemas`);
+    }
+  }
+  const checked = wallCheck?.schemas;
+  if (checked) {
+    const unchecked = (searchPath as unknown[]).filter((s) => typeof s === 'string' && !checked.includes(s));
+    if (unchecked.length) problems.push(`the wall check doesn't cover these schemas in searchPath: ${unchecked.join(', ')}`);
+  }
+  return problems;
 }

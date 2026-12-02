@@ -255,6 +255,23 @@ describe('handlers run only as root fields of their own kind', () => {
     assert.ok(unreachable.includes('Nowhere.back returns the root type Mutation; operations are only reachable from the root'), unreachable.join('\n'));
   });
 
+  it('names the operation and the field when its generated response would reach the query or mutation type', async () => {
+    const found = await problems(rootsAsFields);
+    assert.ok(
+      found.includes("addThing's generated response would reach the root type Query at addThing.query, so one document could run several operations"),
+      found.join('\n'),
+    );
+    assert.ok(found.includes("ops's generated response would reach the root type Mutation at ops, so one document could run several operations"), found.join('\n'));
+    const nested = await problems(`enum Role { MEMBER }
+      type Thing @spec(path: "entities.thing") { id: ID! name: String! }
+      type Box { inner: Wrapper }
+      type Wrapper { more: [Mutation!]! }
+      type Query { box: Box @allow(roles: [MEMBER]) }
+      type Mutation { m: Int @effect(kind: WRITE) @allow(roles: [MEMBER]) }`);
+    assert.ok(nested.includes("box's generated response would reach the root type Mutation at box.inner.more, so one document could run several operations"), nested.join('\n'));
+    assert.ok(nested.includes('Wrapper.more returns the root type Mutation; operations are only reachable from the root'), nested.join('\n'));
+  });
+
   it('refuses a root type as a union member or an interface implementer', async () => {
     const found = await problems(`enum Role { MEMBER }
       interface Node { a: Int }

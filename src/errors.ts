@@ -13,8 +13,24 @@ export function notAllowed(operation: string): GraphQLError {
   return outcomeError('notAllowed', `Not allowed to call ${operation}.`);
 }
 
+const madeByBadInput = new WeakSet<object>();
+
+/**
+ * A bad-input refusal, with `message` sent to the caller as it is. A handler
+ * throws it to refuse its arguments: the operation's writes are rolled back,
+ * and the caller gets the bad-input code of each surface (`BAD_USER_INPUT` on
+ * GraphQL). Only an error made here is passed through from a handler; anything
+ * else a handler throws is an unexpected failure.
+ */
 export function badInput(message: string): GraphQLError {
-  return outcomeError('badInput', message);
+  const error = outcomeError('badInput', String(message));
+  madeByBadInput.add(error);
+  return error;
+}
+
+/** Whether `error` came from `badInput`. */
+export function isBadInputRefusal(error: unknown): error is GraphQLError {
+  return typeof error === 'object' && error !== null && madeByBadInput.has(error);
 }
 
 export function internalError(): GraphQLError {

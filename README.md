@@ -19,14 +19,16 @@ of each outcome's code on each surface.
 ## Usage
 
 ```ts
-import { createCommandRunner, loadTypeDefs, declaredError, newId } from 'graphql-command-runner';
+import { createCommandRunner, loadTypeDefs, declaredError, badInput, newId } from 'graphql-command-runner';
 
 const runner = await createCommandRunner({
   typeDefs: await loadTypeDefs(['spec/schema.graphql', 'spec/framework.graphql']),
   serviceName: 'media-wishlist', // scopes: media-wishlist:read, media-wishlist:write
-  sql, // postgres.js, logged in as a role that owns no tables
+  sql, // postgres.js, logged in as a role that owns no tables and is read-only by default
+  searchPath: ['public'], // optional; the service's schemas, this is the default
   handlers: {
     async addItem({ args, tx }) {
+      if (args.title.trim() === '') throw badInput('A title must not be blank.');
       const [row] = await tx`insert into item (id, title, kind)
         values (${newId()}, ${args.title}, ${args.kind.toLowerCase()})
         on conflict do nothing returning id, title, kind, status`;
@@ -49,12 +51,14 @@ with IDs in wire form. `document` is text or an already parsed
 
 | Name | What it is |
 | --- | --- |
-| `createCommandRunner(options)` | Resolves to `{ schema, operations, contextFor, execute }`, or rejects with `ServiceDefinitionError` / `TenantWallError` |
+| `createCommandRunner(options)` | Resolves to `{ schema, operations, contextFor, execute, documentProblems }`, or rejects with `ServiceDefinitionError` / `TenantWallError`. Options: `typeDefs`, `handlers`, `sql`, `serviceName`, and optionally `logger`, `searchPath` (the service's schemas, default `['public']`) and `wallCheck` (`{ schemas? }`) |
 | `execute({ document, variables?, operationName?, caller })` | The one in-process path. Resolves to a GraphQL `ExecutionResult`; never rejects |
+| `documentProblems(document)` | Why `execute` would refuse a document whoever sent it (doesn't parse, doesn't validate, not exactly one operation), one line each; empty if none. For a surface to check every document registered with it at startup |
 | `operations` | Frozen plain data, one entry per operation: `name`, `kind` (`'query' \| 'mutation'`), `description`, `allow`, `effect` (`'WRITE' \| 'DESTRUCTIVE' \| null`), `idempotent`, `responseDocument` |
 | `OUTCOME_CODES`, `outcomeCode(outcome, surface)` | The framework's code table, below |
 | `outcomeOf(result, operationName)`, `outcomeOfError(error)`, `outcomeOfDeclaredError(error)` | Which outcome a result, an error or a declared error is |
 | `declaredError(typename, fields)` | Builds an entry for a payload's `errors` list |
+| `badInput(message)` | An error a handler throws to refuse its arguments as bad input: rolled back, sent with `message` and the bad-input code |
 | `decodeId`, `encodeId`, `isWireId`, `newId`, `newWireId` | IDs: UUIDv7 inside, 26 lowercase Crockford base32 characters on the wire |
 | `parseDateText`, `parseDateTimeText`, `parseDecimalText` | The wire forms of the framework scalars, for surfaces that need them |
 | `RESERVED_ARGUMENT_NAMES` | `idempotencyKey`, `tenant` |
@@ -75,8 +79,9 @@ with IDs in wire form. `document` is text or an already parsed
 On GraphQL, declared errors (`NotFound` and the rest) stay in the
 payload's `errors` list with their `__typename` and fields; their GraphQL
 codes are only for use outside a payload. The runner itself raises only
-`notAllowed`, `badInput` and `internal`; `unauthenticated` belongs to the
-surfaces' token check.
+`notAllowed`, `badInput` and `internal` (a handler raises `badInput` with
+`badInput(message)`, and `internal` by throwing anything else);
+`unauthenticated` belongs to the surfaces' token check.
 
 **Telling outcomes apart:** every error in a result from `execute` carries
 one of the table's GraphQL codes in `extensions.code`, and nothing else
@@ -98,13 +103,25 @@ otherwise. No message text is read.
   `idempotencyKey` or `tenant`, a generated response would hold a shape not
   every surface can carry (a union or interface other than the payload's
   declared errors, a list of lists, a list whose items may be null, a type
-  inside itself), a linked entity has no non-null `id: ID!`, a root type
+  inside itself, or the query or mutation type, naming the operation and the field path), a linked entity has no non-null `id: ID!`, a root type
   (`Query`, `Mutation`, `Subscription`) appears anywhere but the root (as a
   field's type, a union member, or through an interface it implements), a default value of a
   `Date`, `DateTime`, `Decimal` or `ID` isn't valid (an `ID` default must be 26
   Crockford base32 characters; the problem names the operation and argument), a non-null field below
-  the root takes arguments, or the schema has subscriptions. Then it runs
-  pg-tenant-guard's wall check and refuses on any gap (`TenantWallError`).
+  the root takes arguments, or the schema has subscriptions, or `searchPath` isn't a list of
+  schema names, names a schema that doesn't exist, or names one a
+  `wallCheck.schemas` list leaves out. Then it runs pg-tenant-guard's wall
+  check and refuses on any gap (`TenantWallError`), so the database must
+  meet what that check asks, including a login that is read-only by default
+  and `TEMP` revoked from `PUBLIC` (see pg-tenant-guard's README).
+- **One operation per document:** `execute` refuses, as `BAD_USER_INPUT`,
+  before any handler runs or any transaction opens, a document that doesn't
+  hold exactly one operation definition selecting exactly one root field.
+  Every root field counts as written: the same field under several aliases
+  or twice, fields inside inline fragments and fragments spread at the root
+  (each spread), `__typename` beside an operation, and a field marked
+  `@skip`. `documentProblems` applies the same rule, so a surface can refuse
+  to start on a registered document that breaks it.
 - **Handlers run only as root fields of their own kind:** resolvers are
   attached to root fields only, and each one also checks that it sits
   directly under its own root in a document of its own kind (a mutation
@@ -118,11 +135,18 @@ otherwise. No message text is read.
   A refusal is `PERMISSION_DENIED`, and no transaction opens.
 - **One transaction per operation:** the tenant, user and declared roles
   are set transaction-locally, so nothing carries over to the next
-  transaction on the connection. A query's transaction is read-only.
+  transaction on the connection, and `search_path` is pinned to
+  `searchPath`, then `pg_catalog`, then `pg_temp`. A query's transaction is
+  read-only.
 - **Results** are checked against the schema inside the transaction, so a
   result that can't be sent rolls back instead of committing.
 - **Declared errors:** a payload whose `errors` list isn't empty is returned
   as it is, and the operation's writes are rolled back.
+- **Bad input from a handler:** a handler that throws `badInput(message)`
+  refuses its arguments. Its writes are rolled back, and the caller gets
+  `message` with `BAD_USER_INPUT` (the `badInput` row of the table on
+  every other surface). Only an error made by `badInput` counts: another
+  error carrying the same code is an unexpected failure.
 - **Anything else** a handler throws, or a result with no wire form, is
   rolled back, logged with its cause (stack, SQL error code, constraint,
   query) and returned as `Unexpected error.` with `INTERNAL_SERVER_ERROR`.
@@ -183,8 +207,11 @@ stop the cluster with `pg_ctl` at the end. They need Node 24 or later for
 example schema (room booking) and media-wishlist-service's schema, which
 the response document tests run on; refresh them by hand when those change.
 The unit tests' stand-in for postgres.js (`test/support/fake-sql.ts`)
-answers pg-tenant-guard's own scope and wall queries, so a change to those
-queries in the guard needs a matching change there.
+answers pg-tenant-guard's own scope and wall queries. It tells them apart by
+the values they carry (the guard's setting names) and the wall query's
+`check_name` column, not by their text, but a new column the guard reads
+back still needs adding there. The test databases revoke `TEMP` from
+`PUBLIC` and the test login is read-only by default, as a service's must be.
 
 ## Design notes
 

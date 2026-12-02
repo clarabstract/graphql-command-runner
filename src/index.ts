@@ -24,5 +24,5 @@ export {
   type Outcome,
   type Surface,
 } from './outcomes.ts';
-export { MASKED_MESSAGE, ServiceDefinitionError, InvalidResultError } from './errors.ts';
+export { MASKED_MESSAGE, ServiceDefinitionError, InvalidResultError, badInput } from './errors.ts';
 export { TenantWallError, type WallGap } from 'pg-tenant-guard';
