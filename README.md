@@ -61,6 +61,7 @@ with IDs in wire form. `document` is text or an already parsed
 | `decodeId`, `encodeId`, `isWireId`, `newId`, `newWireId` | IDs: UUIDv7 inside, 26 lowercase Crockford base32 characters on the wire |
 | `parseDateText`, `parseDateTimeText`, `parseDecimalText` | The wire forms of the framework scalars, for surfaces that need them |
 | `RESERVED_ARGUMENT_NAMES` | `idempotencyKey`, `tenant` |
+| `isEntityType(schema, type)` | Whether an object type is an entity (`@spec(path: "entities.<entity>")`): the rule by which the generated response sends a link inside an entity as its ID |
 | `IDEMPOTENCY_KEY_TABLE_SQL` | The key table, for the service's migration: see "Idempotency keys" |
 | `CALLER_KEY`, `contextFor(caller)` | The GraphQL context that carries the caller, for a server that calls graphql-js on `schema` itself |
 | `MASKED_MESSAGE` | `Unexpected error.` |
@@ -217,7 +218,9 @@ or Float literal or a JSON number for a `Decimal` is bad input, as is
 anything malformed, wherever it sits (an argument, an input object, a
 list). Malformed `Date`, `DateTime` and `Decimal` values are refused while
 the variables are read, before any role check; malformed IDs are refused
-after the role check, with the path (`pair.first`, `ids[1]`). Either way it
+after the role check, with the path (`pair.first`, `ids[1]`), and so is
+any string argument (a `String`, a `Cursor`, the idempotency key) holding
+a NUL character, which Postgres text can't store. Either way it
 is `BAD_USER_INPUT` and no transaction opens. Year 0000 and leap seconds
 aren't accepted. To keep microseconds from a `timestamptz`, select it as
 RFC 3339 text rather than letting postgres.js make a JS `Date`.

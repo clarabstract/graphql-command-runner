@@ -39,10 +39,12 @@ function decodeInput(type: GraphQLInputType, value: unknown, path: string): unkn
     if (uuid === undefined) throw badInput(`${path} is not a valid ID: expected 26 Crockford base32 characters.`);
     return uuid;
   }
+  // Postgres text can't hold NUL, so a value carrying one could only fail later, as an internal error.
+  if (typeof value === 'string' && value.includes('\0')) throw badInput(`${path} must not contain a NUL character.`);
   return value;
 }
 
-/** The operation's arguments as its handler gets them. Throws a bad-input GraphQL error for a malformed ID. */
+/** The operation's arguments as its handler gets them. Throws a bad-input GraphQL error for a malformed ID or a NUL in any text. */
 export function decodeArguments(args: readonly GraphQLArgument[], values: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const arg of args) {

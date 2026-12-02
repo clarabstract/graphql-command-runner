@@ -389,10 +389,14 @@ describe('idempotency keys', () => {
       serviceName: 'svc',
       logger: memoryLogger(),
     });
-    for (const key of ['', 'k'.repeat(256), 'a\u0000b']) {
+    for (const [key, message] of [
+      ['', 'idempotencyKey must be 1 to 255 characters.'],
+      ['k'.repeat(256), 'idempotencyKey must be 1 to 255 characters.'],
+      ['a\u0000b', 'idempotencyKey must not contain a NUL character.'],
+    ]) {
       const result = await runner.execute({ document: 'mutation ($k: String) { add(n: 1, idempotencyKey: $k) }', variables: { k: key }, caller });
       assert.equal(result.errors?.[0]?.extensions['code'], 'BAD_USER_INPUT');
-      assert.equal(result.errors?.[0]?.message, 'idempotencyKey must be 1 to 255 characters, none of them NUL.');
+      assert.equal(result.errors?.[0]?.message, message);
     }
     assert.equal(transactions.length, 0);
   });
@@ -411,6 +415,36 @@ describe('idempotency keys', () => {
       serviceName: 'svc',
       logger: memoryLogger(),
     });
+  });
+});
+
+describe('text arguments', () => {
+  it('refuses a NUL anywhere in text as bad input, naming where, before the handler runs', async () => {
+    const sdl = `enum Role { STAFF }
+      input Tag { name: String! labels: [String!] }
+      type Query { echo(text: String, tags: [Tag!], after: Cursor): Int @allow(roles: [STAFF]) }`;
+    const calls: unknown[] = [];
+    const { sql, transactions } = fakeSql();
+    const runner = await createCommandRunner({ typeDefs: [framework, sdl], handlers: { echo: ({ args }) => (calls.push(args), 1) }, sql, serviceName: 'svc', logger: memoryLogger() });
+    const caller = { userId: newWireId(), tenantId: newWireId(), roles: ['STAFF'], scopes: ['svc:read'] };
+    const document = 'query ($text: String, $tags: [Tag!], $after: Cursor) { echo(text: $text, tags: $tags, after: $after) }';
+    const cases: [Record<string, unknown>, string][] = [
+      [{ text: 'a\u0000b' }, 'text must not contain a NUL character.'],
+      [{ tags: [{ name: 'ok' }, { name: '\u0000' }] }, 'tags[1].name must not contain a NUL character.'],
+      [{ tags: [{ name: 'ok', labels: ['x', 'y\u0000'] }] }, 'tags[0].labels[1] must not contain a NUL character.'],
+      [{ after: 'c\u0000' }, 'after must not contain a NUL character.'],
+    ];
+    for (const [variables, message] of cases) {
+      const result = await runner.execute({ document, variables, caller });
+      assert.equal(result.errors?.[0]?.extensions['code'], 'BAD_USER_INPUT', message);
+      assert.equal(result.errors?.[0]?.message, message);
+    }
+    const literal = await runner.execute({ document: '{ echo(text: "a\\u0000b") }', caller });
+    assert.equal(literal.errors?.[0]?.message, 'text must not contain a NUL character.');
+    assert.deepEqual(calls, []);
+    assert.equal(transactions.length, 0);
+    const fine = await runner.execute({ document, variables: { text: 'fine', tags: [{ name: 'n', labels: ['l'] }] }, caller });
+    assert.equal(fine.data?.['echo'], 1);
   });
 });
 
