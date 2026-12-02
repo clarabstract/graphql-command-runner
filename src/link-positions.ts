@@ -1,8 +1,9 @@
 // The one definition of where a link is. Each walk down from an operation's
 // result starts at `resultPosition` and steps through `positionOf`: the
 // generated response document (response-documents.ts), the check of a
-// handler's result (values.ts) and the check of a caller's document
-// (link-selections.ts).
+// handler's result (values.ts), the check of a caller's document
+// (link-selections.ts) and the shape the other surfaces send and describe
+// (response-shape.ts).
 import {
   getDirectiveValues,
   getNamedType,

@@ -17,18 +17,12 @@ import {
   type OperationDefinitionNode,
   type SelectionSetNode,
 } from 'graphql';
-import { isEntityType } from './link-positions.ts';
-
-// This walk keeps its own rule rather than `positionOf`, so what the other
-// surfaces send stays byte for byte what it was. The two differ in one place:
-// a declared error of a result that is itself an entity counts here as inside
-// that entity, so an entity held by such an error is sent as its ID though the
-// generated document selects it in full.
+import { positionOf, resultPosition, type Position } from './link-positions.ts';
 
 export type ResponseShape = { nullable: boolean } & (
   | { kind: 'leaf'; type: GraphQLLeafType }
   | { kind: 'typename'; name: string }
-  /** An entity reached from inside another entity: sent as its bare ID. */
+  /** A link (see `positionOf`): sent as the linked entity's bare ID. */
   | { kind: 'link'; type: GraphQLObjectType }
   | { kind: 'list'; item: ResponseShape }
   | ObjectShape
@@ -50,31 +44,30 @@ export function responseShape(schema: GraphQLSchema, responseDocument: string): 
   if (!root || selection?.kind !== Kind.FIELD) throw new TypeError('a generated response document has no root field');
   const field = root.getFields()[selection.name.value];
   if (!field) throw new TypeError(`the schema has no root field ${selection.name.value}`);
-  return shapeOf(schema, field.type, selection.selectionSet, false);
+  return shapeOf(schema, field.type, selection.selectionSet, resultPosition(field.type));
 }
 
-function shapeOf(schema: GraphQLSchema, type: GraphQLOutputType, selection: SelectionSetNode | undefined, insideEntity: boolean): ResponseShape {
+function shapeOf(schema: GraphQLSchema, type: GraphQLOutputType, selection: SelectionSetNode | undefined, at: Position): ResponseShape {
   const nullable = !isNonNullType(type);
   const t = getNullableType(type);
-  if (isListType(t)) return { nullable, kind: 'list', item: shapeOf(schema, t.ofType, selection, insideEntity) };
+  if (isListType(t)) return { nullable, kind: 'list', item: shapeOf(schema, t.ofType, selection, at) };
   if (isObjectType(t)) {
-    const entity = isEntityType(schema, t);
-    if (entity && insideEntity) return { nullable, kind: 'link', type: t };
-    return { nullable, ...objectShape(schema, t, selection, insideEntity || entity) };
+    if (at.link) return { nullable, kind: 'link', type: t };
+    return { nullable, ...objectShape(schema, t, selection, at) };
   }
   if (isAbstractType(t)) {
-    const members = new Map(schema.getPossibleTypes(t).map((member) => [member.name, objectShape(schema, member, selection, insideEntity)]));
+    const members = new Map(schema.getPossibleTypes(t).map((member) => [member.name, objectShape(schema, member, selection, at)]));
     return { nullable, kind: 'abstract', members };
   }
   return { nullable, kind: 'leaf', type: t };
 }
 
-function objectShape(schema: GraphQLSchema, type: GraphQLObjectType, selection: SelectionSetNode | undefined, insideEntity: boolean): ObjectShape {
-  return { kind: 'object', type, fields: fieldsOf(schema, type, selection, insideEntity) };
+function objectShape(schema: GraphQLSchema, type: GraphQLObjectType, selection: SelectionSetNode | undefined, at: Position): ObjectShape {
+  return { kind: 'object', type, fields: fieldsOf(schema, type, selection, at) };
 }
 
 /** The fields `selection` picks on an object of `type`, inline fragments for other types skipped. */
-function fieldsOf(schema: GraphQLSchema, type: GraphQLObjectType, selection: SelectionSetNode | undefined, insideEntity: boolean): [string, ResponseShape][] {
+function fieldsOf(schema: GraphQLSchema, type: GraphQLObjectType, selection: SelectionSetNode | undefined, at: Position): [string, ResponseShape][] {
   const fields: [string, ResponseShape][] = [];
   for (const node of selection?.selections ?? []) {
     if (node.kind === Kind.FIELD) {
@@ -85,9 +78,9 @@ function fieldsOf(schema: GraphQLSchema, type: GraphQLObjectType, selection: Sel
       }
       const field = type.getFields()[node.name.value];
       if (!field) throw new TypeError(`${type.name} has no field ${node.name.value}`);
-      fields.push([key, shapeOf(schema, field.type, node.selectionSet, insideEntity)]);
+      fields.push([key, shapeOf(schema, field.type, node.selectionSet, positionOf(schema, type, field, at))]);
     } else if (node.kind === Kind.INLINE_FRAGMENT) {
-      if (!node.typeCondition || node.typeCondition.name.value === type.name) fields.push(...fieldsOf(schema, type, node.selectionSet, insideEntity));
+      if (!node.typeCondition || node.typeCondition.name.value === type.name) fields.push(...fieldsOf(schema, type, node.selectionSet, at));
     } else {
       throw new TypeError('a generated response document spreads a named fragment');
     }

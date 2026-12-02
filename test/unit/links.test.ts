@@ -195,10 +195,11 @@ describe('the other surfaces’ results', () => {
     'reserve conflict':
       `{"data":{"reserve":{"id":"${h1}","room":null,"errors":[{"__typename":"Conflict","id":"${c1}","message":"Clash.","room":{"id":"${r2}"}}]}}}\n` +
       `{"id":"${h1}","room":null,"errors":[{"__typename":"Conflict","id":"${c1}","message":"Clash.","room":"${r2}"}]}`,
-    // As it was: `responseShape` counts a declared error of an entity result as inside that entity, so the booking is an ID here though the document selects it in full.
+    // The one entry that is not what it was: the booking held by a declared error of an entity result used to be
+    // sent as its ID (`"booking":"${k1}"`), though the generated document selects it in full.
     'reserve taken':
       `{"data":{"reserve":{"id":"${h1}","room":null,"errors":[{"__typename":"RoomTaken","message":"Taken.","booking":${rawBooking}}]}}}\n` +
-      `{"id":"${h1}","room":null,"errors":[{"__typename":"RoomTaken","message":"Taken.","booking":"${k1}"}]}`,
+      `{"id":"${h1}","room":null,"errors":[{"__typename":"RoomTaken","message":"Taken.","booking":${plainBooking}}]}`,
   };
   const CASES: Record<string, [label: string, variables: Record<string, unknown>][]> = {
     holdRoom: [['', { taken: false }], [' refused', { taken: true }]],
