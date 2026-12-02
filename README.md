@@ -311,15 +311,3 @@ startup check of the key table. It tells them apart by
 the values they carry (the guard's setting names) and the wall query's
 `check_name` column, not by their text, but a new column the guard reads
 back still needs adding there.
-
-## Design notes
-
-In the ideas vault (`C:\agents\ideas`):
-
-- `framework/how-it-works/surfaces.md`: "One execution path", "Error codes"
-- `framework/how-it-works/defining-operations.md` and `core-concepts.md`
-- `framework/how-it-works/auth.md`: "One function, each adapter's own hook"
-- `framework/how-it-works/storage.md`: "IDs"
-
-The plan is `C:\agents\solutions\framework-runtime\spec\solution-spec.yaml`,
-component `graphql-command-runner`.
