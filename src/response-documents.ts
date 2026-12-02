@@ -32,15 +32,23 @@ import { declaredErrorsField, type Operation } from './schema.ts';
 /** A type exposes an entity when it carries `@spec(path: "entities.<entity>")`, as the operation spec format says. */
 const ENTITY_PATH = /^entities\.[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
+// Asked of every object in every result, so each type is worked out once.
+const entityTypes = new WeakMap<GraphQLObjectType, boolean>();
+
 export function isEntityType(schema: GraphQLSchema, type: GraphQLObjectType): boolean {
-  const spec = schema.getDirective('spec');
-  if (!spec || !type.astNode) return false;
-  try {
-    const values = getDirectiveValues(spec, type.astNode) as { path?: unknown } | undefined;
-    return typeof values?.path === 'string' && ENTITY_PATH.test(values.path);
-  } catch {
-    return false;
+  let entity = entityTypes.get(type);
+  if (entity === undefined) {
+    entity = false;
+    const spec = schema.getDirective('spec');
+    try {
+      const values = spec && type.astNode ? (getDirectiveValues(spec, type.astNode) as { path?: unknown } | undefined) : undefined;
+      entity = typeof values?.path === 'string' && ENTITY_PATH.test(values.path);
+    } catch {
+      // An invalid @spec marks nothing.
+    }
+    entityTypes.set(type, entity);
   }
+  return entity;
 }
 
 interface Walk {

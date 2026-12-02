@@ -16,6 +16,7 @@ import {
 } from 'graphql';
 import { decodeId, encodeId } from './ids.ts';
 import { badInput, InvalidResultError } from './errors.ts';
+import { isEntityType } from './response-documents.ts';
 
 // Arguments in: wire-form IDs become UUIDs before a handler sees them.
 
@@ -60,32 +61,41 @@ function invalid(path: string, why: string): never {
   throw new InvalidResultError(`The handler's result doesn't fit the schema at ${path}: ${why}`);
 }
 
-function prepareObject(schema: GraphQLSchema, type: GraphQLObjectType, value: unknown, path: string): Record<string, unknown> {
+function prepareObject(schema: GraphQLSchema, type: GraphQLObjectType, value: unknown, path: string, insideEntity: boolean): Record<string, unknown> {
+  const entity = isEntityType(schema, type);
+  if (entity && insideEntity) {
+    // A link. The handler gives the linked entity's ID, or an object carrying it; only the ID goes on.
+    const id = encodeId(value !== null && typeof value === 'object' ? (value as { id?: unknown }).id : value);
+    if (id === undefined) invalid(path, `expected the linked ${type.name}'s ID (a UUID), or an object with it as id`);
+    return { __typename: type.name, id };
+  }
   if (value === null || typeof value !== 'object' || Array.isArray(value)) invalid(path, `expected an object for ${type.name}`);
   const source = value as Record<string, unknown>;
   const out: Record<string, unknown> = { __typename: type.name };
   for (const [name, field] of Object.entries(type.getFields())) {
     // Fields that take arguments would need resolvers of their own; none are served yet.
     if (field.args.length > 0) continue;
-    out[name] = prepareOutput(schema, field.type, source[name], `${path}.${name}`);
+    out[name] = prepareOutput(schema, field.type, source[name], `${path}.${name}`, insideEntity || entity);
   }
   return out;
 }
 
 /**
  * Checks a value against an output type and returns it ready to serialize:
- * only the schema's fields, every ID in wire form, and `__typename` on every
- * object so unions resolve. Throws `InvalidResultError` if it doesn't fit.
+ * only the schema's fields, every ID in wire form, `__typename` on every
+ * object so unions resolve, and each link (an entity inside another entity,
+ * given as its ID or as an object carrying its `id`) as `{ id }` alone.
+ * Throws `InvalidResultError` if it doesn't fit.
  */
-export function prepareOutput(schema: GraphQLSchema, type: GraphQLOutputType, value: unknown, path: string): unknown {
+export function prepareOutput(schema: GraphQLSchema, type: GraphQLOutputType, value: unknown, path: string, insideEntity = false): unknown {
   if (isNonNullType(type)) {
     if (value === null || value === undefined) invalid(path, 'missing, but the schema says it is never null');
-    return prepareOutput(schema, type.ofType, value, path);
+    return prepareOutput(schema, type.ofType, value, path, insideEntity);
   }
   if (value === null || value === undefined) return null;
   if (isListType(type)) {
     if (!Array.isArray(value)) invalid(path, 'expected a list');
-    return value.map((v, i) => prepareOutput(schema, type.ofType, v, `${path}[${i}]`));
+    return value.map((v, i) => prepareOutput(schema, type.ofType, v, `${path}[${i}]`, insideEntity));
   }
   if (isScalarType(type)) {
     if (type.name === 'ID') {
@@ -111,8 +121,8 @@ export function prepareOutput(schema: GraphQLSchema, type: GraphQLOutputType, va
     if (typeof typename !== 'string') invalid(path, `a ${type.name} needs a __typename naming its member type`);
     const concrete = schema.getType(typename);
     if (!isObjectType(concrete) || !schema.isSubType(type, concrete)) invalid(path, `${typename} is not a member of ${type.name}`);
-    return prepareObject(schema, concrete, value, path);
+    return prepareObject(schema, concrete, value, path, insideEntity);
   }
-  if (isObjectType(type)) return prepareObject(schema, type, value, path);
+  if (isObjectType(type)) return prepareObject(schema, type, value, path, insideEntity);
   return invalid(path, `unsupported type ${String(type)}`);
 }

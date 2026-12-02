@@ -53,7 +53,7 @@ with IDs in wire form. `document` is text or an already parsed
 | `createCommandRunner(options)` | Resolves to `{ schema, operations, contextFor, execute, documentProblems }`, or rejects with `ServiceDefinitionError` / `TenantWallError`. Options: `typeDefs`, `handlers`, `sql`, `serviceName`, and optionally `logger` and `wallCheck` (`{ schemas? }`) |
 | `describeService(typeDefs)` | `{ schema, operations }` as `createCommandRunner` would serve them (framework scalars applied, `idempotencyKey` added, no resolvers), with no database or handlers: for build tools such as a contract generator. Throws `ServiceDefinitionError` naming every problem in the schema itself |
 | `execute({ document, variables?, operationName?, caller })` | The one in-process path. Resolves to a GraphQL `ExecutionResult`; never rejects |
-| `documentProblems(document)` | Why `execute` would refuse a document whoever sent it (doesn't parse, doesn't validate, not exactly one operation), one line each; empty if none. For a surface to check every document registered with it at startup |
+| `documentProblems(document)` | Why `execute` would refuse a document whoever sent it (doesn't parse, doesn't validate, not exactly one operation, more of a linked entity selected than its ID), one line each; empty if none. For a surface to check every document registered with it at startup |
 | `operations` | Frozen plain data, one entry per operation: `name`, `kind` (`'query' \| 'mutation'`), `description`, `allow`, `effect` (`'WRITE' \| 'DESTRUCTIVE' \| null`), `idempotent`, `responseDocument`, `nullIsNotFound` (the result is a nullable entity, so null means nothing was found in the tenant) |
 | `OUTCOME_CODES`, `outcomeCode(outcome, surface)` | The framework's code table, below |
 | `NOT_FOUND_TYPENAME`, `NOT_FOUND_MESSAGE` | `'NotFound'`, and `'Nothing was found in this tenant.'`: the error every surface but GraphQL answers for a null entity result |
@@ -129,6 +129,17 @@ otherwise. No message text is read.
   (each spread), `__typename` beside an operation, and a field marked
   `@skip`. `documentProblems` applies the same rule, so a surface can refuse
   to start on a registered document that breaks it.
+- **A link gives only the ID:** a link is an entity reached from inside
+  another entity (`Booking.room`, or a list of them), on GraphQL as on
+  every other surface. `execute` refuses, as `BAD_USER_INPUT` and before
+  any handler runs or any transaction opens, a document whose selection on
+  a link holds anything but `id` and `__typename`: another field or a
+  deeper link, written plainly, under an alias, or through an inline or
+  named fragment, and whether or not `@skip` would drop it. The message
+  names the link and the field. The entity an operation itself returns
+  (directly, or in its payload, page or declared error) is selectable in
+  full. `documentProblems` applies the same rule. Returning linked entities
+  on request (expansion) is not built.
 - **Handlers run only as root fields of their own kind:** resolvers are
   attached to root fields only, and each one also checks that it sits
   directly under its own root in a document of its own kind (a mutation
@@ -145,7 +156,9 @@ otherwise. No message text is read.
   transaction on the connection. A query's transaction is read-only.
   Handlers find tables through the login's own `search_path`.
 - **Results** are checked against the schema inside the transaction, so a
-  result that can't be sent rolls back instead of committing.
+  result that can't be sent rolls back instead of committing. Only the
+  schema's fields are kept, and of a linked entity only its ID (see "What a
+  handler returns for a link").
 - **Declared errors:** a payload whose `errors` list isn't empty is returned
   as it is, and the operation's writes are rolled back.
 - **Bad input from a handler:** a handler that throws `badInput(message)`
@@ -230,10 +243,23 @@ is `BAD_USER_INPUT` and no transaction opens. Year 0000 and leap seconds
 aren't accepted. To keep microseconds from a `timestamptz`, select it as
 RFC 3339 text rather than letting postgres.js make a JS `Date`.
 
+### What a handler returns for a link
+
+For a field of an entity whose type is another entity (`room: Room!`,
+`backup: Room`, `neighbours: [Room!]!`), a handler returns, for each
+linked entity, either its ID (a UUID string) or an object carrying at least
+its `id`. The caller gets the ID either way, on every surface: as
+`{ id }` on GraphQL and as the bare ID elsewhere. Anything else in the
+object is dropped inside the runner and never sent, so a handler doesn't
+have to load a linked entity to return a link to it. A nullable link may be
+null or left out. Anything else (a number, a string that isn't a UUID, an
+object with no `id`) is a fault of the handler: rolled back, logged, and
+answered as `Unexpected error.`
+
 ## The generated response
 
 One rule, from the schema alone, picks the fields every surface but GraphQL
-returns:
+returns (a GraphQL document picks its own, within the same rule for links):
 
 - scalars and enums are included, and so are object types that aren't
   entities (value types, payloads, pages, error types), in full;

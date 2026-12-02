@@ -15,6 +15,7 @@ import { CALLER_KEY, callerProblem, type Caller } from './caller.ts';
 import { IDEMPOTENCY_KEY, checkKey, keyTableProblem, runOncePerKey } from './idempotency.ts';
 import { decodeId } from './ids.ts';
 import { MASKED_MESSAGE, ServiceDefinitionError, badInput, internalError, isBadInputRefusal, notAllowed, outcomeError } from './errors.ts';
+import { linkProblem } from './link-selections.ts';
 import { consoleLogger, errorDetails, type Logger } from './logging.ts';
 import { oneOperationProblem } from './one-operation.ts';
 import { OUTCOME_CODES } from './outcomes.ts';
@@ -39,7 +40,9 @@ export interface HandlerContext<Args = Record<string, unknown>> {
 }
 
 /**
- * One operation's code. It returns the operation's result with UUIDs for IDs.
+ * One operation's code. It returns the operation's result with UUIDs for IDs,
+ * and each link to another entity as that entity's ID or as an object carrying
+ * its `id` (whatever else the object holds is dropped).
  * For a payload, putting any declared error in `errors` rolls back the
  * operation's writes and returns the payload as it is. Throwing anything is an
  * unexpected failure: rolled back, logged and masked.
@@ -103,14 +106,15 @@ export interface CommandRunner {
   /**
    * The one in-process entry point: runs a document for a caller and returns
    * a result with internals masked. A document that doesn't parse or validate,
-   * or doesn't run exactly one operation, is refused as bad input before
-   * anything runs.
+   * doesn't run exactly one operation, or selects more of a linked entity
+   * than its ID, is refused as bad input before anything runs.
    */
   execute(request: ExecuteRequest): Promise<ExecutionResult>;
   /**
    * Why `execute` would refuse `document` whoever sent it, one line each: it
-   * doesn't parse, doesn't validate against `schema`, or doesn't run exactly
-   * one operation. Empty when it would run. For a surface to check each
+   * doesn't parse, doesn't validate against `schema`, doesn't run exactly
+   * one operation, or selects more of a linked entity than its ID. Empty when
+   * it would run. For a surface to check each
    * document registered with it at startup, and refuse to start on any problem.
    */
   documentProblems(document: string | DocumentNode): string[];
@@ -346,7 +350,7 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
       return ['it is not a GraphQL document'];
     }
     if (invalid.length) return invalid.map((e) => e.message);
-    const problem = oneOperationProblem(parsed);
+    const problem = oneOperationProblem(parsed) ?? linkProblem(schema!, parsed);
     return problem ? [problem] : [];
   }
 
@@ -361,8 +365,8 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
       const invalid = validate(schema!, document);
       if (invalid.length) return finish({ errors: invalid });
       // Before anything runs: no handler is called and no transaction opens.
-      const oneOperation = oneOperationProblem(document);
-      if (oneOperation) return { errors: [badInput(oneOperation)] };
+      const refused = oneOperationProblem(document) ?? linkProblem(schema!, document);
+      if (refused) return { errors: [badInput(refused)] };
       const result = await graphqlExecute({
         schema: schema!,
         document,
