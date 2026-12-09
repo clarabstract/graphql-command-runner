@@ -1,4 +1,4 @@
-# format: https://github.com/clarabstract/spec-service/blob/v0.2/references/operation-spec-format.md
+# format: https://github.com/clarabstract/spec-component/blob/v0.2/references/operation-spec-format.md
 
 """
 Keeps the single wishlist of named movies, show seasons and games,
