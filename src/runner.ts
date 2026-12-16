@@ -77,12 +77,16 @@ const SAVEPOINT = 'graphql_command_runner_start';
  * Undoes everything since the call's savepoint, the claim of its key
  * included, and so proves the transaction is still the one the runner opened:
  * no other has that savepoint. It works in one that a failed query aborted.
+ * The transaction is read-only from then on, so a write the handler left
+ * running can't follow. One statement string does it all, so nothing gets in
+ * between. The savepoint goes first: rolling back to it or releasing it would
+ * make the transaction writable again.
  * Throws a `TenantTransactionError` when the transaction is another or none,
  * and whatever stopped the statement when that settles neither.
  */
 async function undoIfStillOpen(tx: TransactionSql): Promise<void> {
   try {
-    await tx.unsafe(`ROLLBACK TO SAVEPOINT ${SAVEPOINT}`);
+    await tx.unsafe(`ROLLBACK TO SAVEPOINT ${SAVEPOINT}; RELEASE SAVEPOINT ${SAVEPOINT}; SET TRANSACTION READ ONLY`);
   } catch (error) {
     const code = (error as { code?: unknown } | null)?.code;
     // No transaction, no such savepoint in it, or one ended through postgres.js's own `tx.rollback()`.
@@ -287,7 +291,7 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
           await undoIfStillOpen(tx);
           // This resolves, where the other refusals reject, so that tenantTransaction
           // makes its closing checks: a null after a failed query is a failure. What
-          // it then commits is empty, since everything was undone above.
+          // it then commits is empty: everything was undone above, and nothing can be written since.
           return nothing;
         }
 

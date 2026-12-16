@@ -5,6 +5,7 @@ import { BadInputError, newId, type Caller, type CommandRunner, type ExecuteResu
 import { decodeId } from '../../src/ids.ts';
 import { notesTable } from '../fixtures/notes/service.ts';
 import { ROLES } from '../support/cluster.ts';
+import { fixtureDefinition } from '../support/definitions.ts';
 import { newWireId } from '../support/ids.ts';
 import { NOTES_MIGRATION, createNotesDatabase, someone, type NotesDatabase } from '../support/notes-database.ts';
 
@@ -205,6 +206,31 @@ describe('the runner against Postgres', () => {
     const answer = await careful.execute({ document: ADD, variables: { body: 'after a savepoint' }, caller: alice });
     assert.equal(answer.outcome, 'ok');
     assert.equal(await notes.stored('after a savepoint'), 1);
+  });
+
+  it('keeps nothing of a write a handler left running when it found nothing', async () => {
+    const schema = `${fixtureDefinition('notes').schema}
+      extend type Mutation { touchNote(id: ID!): Note @effect(kind: WRITE) @allow(roles: [MEMBER]) }`;
+    const leaving = await notes.start(
+      {
+        async touchNote({ tx }) {
+          // One write after another, so that one is always on its way while the call ends.
+          const writeOn = async () => {
+            for (;;) await tx`insert into note (id, body, colour) values (${newId()}, ${`late ${newId()}`}, 'red')`;
+          };
+          writeOn().catch(() => {});
+          await tx`select 1`;
+          return null;
+        },
+      },
+      { schema },
+    );
+    for (let i = 0; i < 5; i++) {
+      const answer = await leaving.execute({ document: `mutation { touchNote(id: "${newWireId()}") { id } }`, caller: alice });
+      const [late] = await notes.superuser`select count(*)::int as n from note where body like 'late %'`;
+      assert.equal(late!['n'], 0);
+      assert.equal(answer.outcome, 'internal');
+    }
   });
 
   describe('when a query failed and the handler hid it', () => {
