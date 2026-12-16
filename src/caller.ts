@@ -1,33 +1,50 @@
-import { isWireId } from './ids.ts';
+import { InvalidCallerError } from './errors.ts';
+import { decodeId, isWireId } from './ids.ts';
+
+/** A caller's own copy, ready to use: IDs as lower-case UUIDs, and only declared roles, each once. */
+export interface CheckedCaller {
+  readonly userId: string;
+  readonly tenantId: string;
+  readonly roles: readonly string[];
+  readonly scopes: readonly string[];
+}
+
+/** `value` copied, when it is a list of strings. Every entry is read once, so nothing can change between the check and the use. */
+function copyOfStrings(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const copy: string[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const entry: unknown = value[i];
+    if (typeof entry !== 'string') return undefined;
+    copy.push(entry);
+  }
+  return copy;
+}
 
 /**
- * Who a request is for, as `authenticate` returns it from the token: the
- * internal user ID, the tenant the request runs in, the caller's roles in that
- * tenant and the token's scopes. IDs are in wire form, as tokens carry them.
+ * Checks the form of a request's `caller` and takes a copy of it. Throws an
+ * `InvalidCallerError` whose code names the first part that is wrong. A part
+ * that throws when it is read counts as wrong.
  */
-export interface Caller {
-  userId: string;
-  tenantId: string;
-  /** Every role name the token lists for the tenant, whatever it looks like. The runner drops the ones the schema doesn't declare. */
-  roles: readonly string[];
-  scopes: readonly string[];
-}
-
-/** The GraphQL context property every surface puts the caller in. */
-export const CALLER_KEY = 'caller';
-
-function isStringList(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((v) => typeof v === 'string');
-}
-
-/** Why `value` isn't a usable caller, or undefined if it is one. */
-export function callerProblem(value: unknown): string | undefined {
-  if (value === null || typeof value !== 'object') return 'no caller in the GraphQL context';
-  const c = value as Partial<Caller>;
-  if (!isWireId(c.userId)) return 'the caller has no wire-form userId';
-  if (!isWireId(c.tenantId)) return 'the caller has no wire-form tenantId';
-  // Only the list itself must be there. What is in it is not a reason to refuse: an entry the schema doesn't declare is dropped.
-  if (!Array.isArray(c.roles)) return 'the caller has no roles list';
-  if (!isStringList(c.scopes)) return 'the caller has no scopes list';
-  return undefined;
+export function checkCaller(request: { readonly caller?: unknown }, declaredRoles: ReadonlySet<string>): CheckedCaller {
+  const part = <T>(code: string, read: () => T | undefined): T => {
+    let found: T | undefined;
+    try {
+      found = read();
+    } catch {
+      found = undefined;
+    }
+    if (found === undefined) throw new InvalidCallerError(code);
+    return found;
+  };
+  const caller = part('ERR_CALLER_MISSING', () => {
+    const given = request.caller;
+    return given !== null && typeof given === 'object' ? (given as Record<string, unknown>) : undefined;
+  });
+  const id = (wire: unknown) => (isWireId(wire) ? decodeId(wire) : undefined);
+  const userId = part('ERR_CALLER_USER_ID', () => id(caller['userId']));
+  const tenantId = part('ERR_CALLER_TENANT_ID', () => id(caller['tenantId']));
+  const roles = part('ERR_CALLER_ROLES', () => copyOfStrings(caller['roles']));
+  const scopes = part('ERR_CALLER_SCOPES', () => copyOfStrings(caller['scopes']));
+  return { userId, tenantId, roles: [...new Set(roles.filter((r) => declaredRoles.has(r)))], scopes };
 }

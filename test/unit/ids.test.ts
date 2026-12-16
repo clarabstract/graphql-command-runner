@@ -1,6 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeId, encodeId, isWireId, newId, newWireId } from '../../src/index.ts';
+import { createCommandRunner, newId, type Caller, type ExecuteResult, type Handler } from '../../src/index.ts';
+import { decodeId, encodeId, isWireId } from '../../src/ids.ts';
+import { handlers as notesHandlers } from '../fixtures/notes/service.ts';
+import { fixtureDefinition } from '../support/definitions.ts';
+import { fakeSql, memoryLog } from '../support/fake-sql.ts';
+import { newWireId } from '../support/ids.ts';
 
 describe('wire-form IDs', () => {
   it('encodes the smallest and largest UUIDs', () => {
@@ -8,8 +13,7 @@ describe('wire-form IDs', () => {
     assert.equal(encodeId('ffffffff-ffff-ffff-ffff-ffffffffffff'), `7${'z'.repeat(25)}`);
   });
 
-  it('encodes a known UUID to its ULID-style string, and back', () => {
-    // 0x0195d6f27c1a7b3e9a4f1c2d3e4f5a6b in base32, checked by hand: 26 characters, lowercase.
+  it('encodes a known UUID to 26 lower-case Crockford base32 characters, and back', () => {
     const uuid = '0195d6f2-7c1a-7b3e-9a4f-1c2d3e4f5a6b';
     const wire = encodeId(uuid)!;
     assert.match(wire, /^[0-9a-hjkmnp-tv-z]{26}$/);
@@ -23,16 +27,21 @@ describe('wire-form IDs', () => {
     }
   });
 
-  it('accepts uppercase on the way in and always sends lowercase', () => {
+  it('accepts either case on the way in and always sends lower case', () => {
     const wire = newWireId();
     assert.equal(wire, wire.toLowerCase());
     assert.equal(decodeId(wire.toUpperCase()), decodeId(wire));
     assert.ok(isWireId(wire.toUpperCase()));
   });
 
-  it('lower-cases an uppercase UUID it encodes', () => {
+  it('lower-cases an upper-case UUID it encodes', () => {
     const uuid = crypto.randomUUID();
     assert.equal(encodeId(uuid.toUpperCase()), encodeId(uuid));
+  });
+
+  it('sorts wire IDs the way their UUIDs sort', () => {
+    const uuids = Array.from({ length: 200 }, () => crypto.randomUUID());
+    assert.deepEqual([...uuids].sort().map((u) => encodeId(u)), uuids.map((u) => encodeId(u)!).sort());
   });
 
   const malformed: [string, unknown][] = [
@@ -71,7 +80,7 @@ describe('wire-form IDs', () => {
 });
 
 describe('newId', () => {
-  it('makes a version 7, RFC 9562 variant UUID carrying the current time', () => {
+  it('makes a version 7, RFC 9562 variant UUID carrying the current time, in lower case', () => {
     const before = Date.now();
     const id = newId();
     const after = Date.now();
@@ -86,5 +95,100 @@ describe('newId', () => {
     assert.deepEqual([...ids].sort(), ids);
     const wire = ids.map((id) => encodeId(id)!);
     assert.deepEqual([...wire].sort(), wire);
+  });
+});
+
+describe('IDs through execute', () => {
+  const caller: Caller = { userId: newWireId(), tenantId: newWireId(), roles: ['MEMBER'], scopes: ['notes:read', 'notes:write'] };
+  const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+  const codes = (result: ExecuteResult) => (result.response.errors ?? []).map((e) => e.extensions.code);
+  const messages = (result: ExecuteResult) => (result.response.errors ?? []).map((e) => e.message);
+
+  async function setup(overrides: Record<string, Handler> = {}) {
+    const { sql, transactions } = fakeSql();
+    const log = memoryLog();
+    const runner = await createCommandRunner({ ...fixtureDefinition('notes'), handlers: { ...notesHandlers, ...overrides }, sql, logFailure: log.logFailure });
+    return { runner, transactions, records: log.records };
+  }
+
+  it('sends every ID in the result in wire form, and in the response too', async () => {
+    const n = { id: newId(), body: 'b', colour: 'RED', authorId: newId() };
+    const { runner } = await setup({ note: () => n });
+    const result = await runner.execute({ document: `{ note(id: "${newWireId()}") { id authorId } }`, caller });
+    assert.equal(result.outcome, 'ok');
+    assert.deepEqual(plain(result.response), { data: { note: { id: encodeId(n.id), authorId: encodeId(n.authorId) } } });
+    assert.equal(result.outcome === 'ok' && (result.result as Record<string, unknown>)['id'], encodeId(n.id));
+  });
+
+  it('takes the IDs a handler returns in any case', async () => {
+    const id = newId();
+    const { runner } = await setup({ note: () => ({ id: id.toUpperCase(), body: 'b', colour: 'RED', authorId: id.toUpperCase() }) });
+    const result = await runner.execute({ document: `{ note(id: "${newWireId()}") { id } }`, caller });
+    assert.deepEqual(plain(result.response), { data: { note: { id: encodeId(id) } } });
+  });
+
+  it('refuses a handler value that is not a UUID, such as a wire-form ID, as internal, naming the path in the log only', async () => {
+    for (const bad of ['42', encodeId(newId())!, 7, null, '']) {
+      const { runner, records } = await setup({ note: () => ({ id: bad, body: 'b', colour: 'RED', authorId: newId() }) });
+      const result = await runner.execute({ document: `{ note(id: "${newWireId()}") { id } }`, caller });
+      assert.equal(result.outcome, 'internal', String(bad));
+      assert.doesNotMatch(JSON.stringify(result), /note\.id/);
+      assert.equal(records[0]!.resultPath, 'note.id');
+    }
+  });
+
+  it('refuses a malformed ID as bad input, before any transaction, in arguments, lists, input objects and variables', async () => {
+    const { runner, transactions } = await setup();
+    const bad = [
+      '0195d6f2-7c1a-7b3e-9a4f-1c2d3e4f5a6b',
+      'abc',
+      `${newWireId()}x`,
+      '01m71gwf76ejp9zprexytb7t1o',
+      `${newWireId().slice(0, 25)}K`,
+      '',
+    ];
+    for (const id of bad) {
+      const result = await runner.execute({ document: 'query ($id: ID!) { note(id: $id) { id } }', variables: { id }, caller });
+      assert.equal(result.outcome, 'badInput', id);
+      assert.deepEqual(codes(result), ['BAD_USER_INPUT']);
+    }
+    const inList = await runner.execute({ document: 'query ($ids: [ID!]!) { echoIds(ids: $ids) }', variables: { ids: [newWireId(), 'nope'] }, caller });
+    assert.equal(inList.outcome, 'badInput');
+    assert.match(messages(inList)[0]!, /ids\[1\]/);
+    const inObject = await runner.execute({
+      document: 'query ($ids: [ID!]!, $pair: IdPair) { echoIds(ids: $ids, pair: $pair) }',
+      variables: { ids: [], pair: { first: newWireId(), second: 'NOPE' } },
+      caller,
+    });
+    assert.equal(inObject.outcome, 'badInput');
+    assert.match(messages(inObject)[0]!, /pair\.second/);
+    assert.equal(transactions.length, 0);
+  });
+
+  it('refuses a malformed ID written in the document as bad input, even for a caller with no scopes and no roles', async () => {
+    const { runner, transactions } = await setup();
+    const nobody: Caller = { ...caller, roles: [], scopes: [] };
+    for (const document of [
+      '{ note(id: "nope") { id } }',
+      '{ note(id: 5) { id } }',
+      `{ note(id: "${newWireId()}x") { id } }`,
+      `{ echoIds(ids: ["${newWireId()}", "nope"]) }`,
+      `{ echoIds(ids: [], pair: { first: "nope" }) }`,
+      `{ echoIds(ids: [], pair: { first: "${newWireId()}", second: "nope" }) }`,
+      `{ note(id: "${newWireId().slice(0, 25)}K") { id } }`,
+    ]) {
+      const result = await runner.execute({ document, caller: nobody });
+      assert.equal(result.outcome, 'badInput', document);
+    }
+    assert.equal(transactions.length, 0);
+  });
+
+  it('is fine with a well-formed ID written in the document, in either case, for a caller with no scopes (it stops at the scope)', async () => {
+    const { runner } = await setup();
+    const nobody: Caller = { ...caller, roles: [], scopes: [] };
+    for (const id of [newWireId(), newWireId().toUpperCase()]) {
+      const result = await runner.execute({ document: `{ note(id: "${id}") { id } }`, caller: nobody });
+      assert.equal(result.outcome, 'missingScope');
+    }
   });
 });

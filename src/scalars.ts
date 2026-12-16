@@ -1,19 +1,4 @@
-import {
-  GraphQLError,
-  Kind,
-  isInputObjectType,
-  isObjectType,
-  isScalarType,
-  valueFromAST,
-  type GraphQLArgument,
-  type GraphQLInputField,
-  type GraphQLInputType,
-  type GraphQLSchema,
-  type ValueNode,
-  getNullableType,
-  isListType,
-} from 'graphql';
-import { isWireId } from './ids.ts';
+import { GraphQLError, Kind, isScalarType, isSpecifiedScalarType, type GraphQLSchema, type ValueNode } from 'graphql';
 
 // The wire forms of the framework's scalars. Each one travels as text in one
 // form on every surface. What a handler gets is that same text, normalised,
@@ -25,12 +10,10 @@ import { isWireId } from './ids.ts';
 //   Decimal   in: plain decimal string    out: a plain decimal string, or a bigint; never a JS number
 //   Cursor    in: any string              out: a string
 //
-// Errors are GraphQLErrors so graphql-js reports them as the caller's bad
-// input rather than as a failure of ours.
-
-function refuse(message: string): never {
-  throw new GraphQLError(message);
-}
+// A scalar the service's schema declares goes through like a Cursor. `ID` isn't
+// here: graphql-js shares its one `ID` type between schemas, so inputs.ts and
+// results.ts apply its wire form.
+//
 
 // ASCII only, checked on the raw text: classes are spelled out as [0-9],
 // with no `i` flag and no case folding before the match.
@@ -53,7 +36,7 @@ function validDate(year: number, month: number, day: number): boolean {
 }
 
 /** A `Date` value's wire form, or undefined if `text` isn't one. */
-export function parseDateText(text: string): string | undefined {
+function parseDateText(text: string): string | undefined {
   const m = DATE.exec(text);
   if (!m) return undefined;
   const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
@@ -77,7 +60,7 @@ function utcText(ms: number, fraction: string): string | undefined {
  * with an offset, moved to UTC, with the fraction kept to the digit (up to
  * nanoseconds) and trailing zeros dropped. A leap second (`:60`) isn't accepted.
  */
-export function parseDateTimeText(text: string): string | undefined {
+function parseDateTimeText(text: string): string | undefined {
   const m = DATE_TIME.exec(text);
   if (!m) return undefined;
   const [year, month, day, hour, minute, second] = [1, 2, 3, 4, 5, 6].map((i) => Number(m[i]));
@@ -96,7 +79,7 @@ export function parseDateTimeText(text: string): string | undefined {
 }
 
 /** A `Decimal` value's wire form, or undefined if `text` isn't one: no exponent, no leading `+` or zeros, no `-0`. */
-export function parseDecimalText(text: string): string | undefined {
+function parseDecimalText(text: string): string | undefined {
   const m = DECIMAL.exec(text);
   if (!m) return undefined;
   const whole = m[2]!.replace(/^0+(?=[0-9])/, '');
@@ -106,143 +89,99 @@ export function parseDecimalText(text: string): string | undefined {
   return `${sign}${whole}${fraction === undefined ? '' : `.${fraction}`}`;
 }
 
-interface ScalarRule {
-  /** What a caller sends, as text, to what the handler gets. */
+export interface ScalarRule {
+  /** A wire form, normalised, or undefined when `text` isn't one. */
   input(text: string): string | undefined;
-  /** What a handler returns to what the caller gets. Throws when it can't be sent. */
-  output(value: unknown): string;
+  /** What a handler gave, in wire form, or undefined when it can't be sent. */
+  output(value: unknown): string | undefined;
+  /** What a caller has to send. */
   expected: string;
+  /** What a handler has to give. */
+  returned: string;
 }
 
-const RULES: Record<string, ScalarRule> = {
-  Date: {
-    expected: 'a date as YYYY-MM-DD',
-    input: parseDateText,
-    output(value) {
-      if (value instanceof Date) {
-        const t = value.getTime();
-        const text = Number.isNaN(t) || t % 86_400_000 !== 0 ? undefined : utcText(t, '')?.slice(0, 10);
-        if (text) return text;
-        throw new Error('a Date returned as a JS Date must be at exactly midnight UTC');
-      }
-      const text = typeof value === 'string' ? parseDateText(value) : undefined;
-      if (text === undefined) throw new Error('a Date must be a YYYY-MM-DD string or a JS Date at midnight UTC');
-      return text;
-    },
-  },
-  DateTime: {
-    expected: 'an RFC 3339 date-time with an offset, such as 2026-12-01T09:30:00Z',
-    input: parseDateTimeText,
-    output(value) {
-      const text =
-        value instanceof Date
-          ? utcText(value.getTime(), pad(Number.isNaN(value.getTime()) ? 0 : value.getUTCMilliseconds(), 3))
-          : typeof value === 'string'
-            ? parseDateTimeText(value)
-            : undefined;
-      if (text === undefined) throw new Error('a DateTime must be an RFC 3339 string with an offset, or a valid JS Date');
-      return text;
-    },
-  },
-  Decimal: {
-    expected: 'a plain decimal string with no exponent, such as "12.50"',
-    input: parseDecimalText,
-    output(value) {
-      if (typeof value === 'bigint') return value.toString();
-      const text = typeof value === 'string' ? parseDecimalText(value) : undefined;
-      if (text === undefined) throw new Error('a Decimal must be a plain decimal string or a bigint, never a JS number');
-      return text;
-    },
-  },
-  Cursor: {
-    expected: 'a cursor string',
-    input: (text) => text,
-    output(value) {
-      if (typeof value !== 'string') throw new Error('a Cursor must be a string');
-      return value;
-    },
-  },
+const STRING: ScalarRule = {
+  expected: 'a string',
+  returned: 'a string',
+  input: (text) => text,
+  output: (value) => (typeof value === 'string' ? value : undefined),
 };
 
-/** The names of the scalars whose wire forms the runner applies. */
-export const FRAMEWORK_SCALARS = Object.freeze(Object.keys(RULES));
+const RULES: ReadonlyMap<string, ScalarRule> = new Map<string, ScalarRule>([
+  [
+    'Date',
+    {
+      expected: 'a date as YYYY-MM-DD',
+      returned: 'a YYYY-MM-DD string or a JS Date at exactly midnight UTC',
+      input: parseDateText,
+      output(value) {
+        if (typeof value === 'string') return parseDateText(value);
+        if (!(value instanceof Date) || value.getTime() % 86_400_000 !== 0) return undefined;
+        return utcText(value.getTime(), '')?.slice(0, 10);
+      },
+    },
+  ],
+  [
+    'DateTime',
+    {
+      expected: 'an RFC 3339 date-time with an offset, such as 2026-12-01T09:30:00Z',
+      returned: 'an RFC 3339 string with an offset or a valid JS Date',
+      input: parseDateTimeText,
+      output(value) {
+        if (typeof value === 'string') return parseDateTimeText(value);
+        if (!(value instanceof Date) || Number.isNaN(value.getTime())) return undefined;
+        return utcText(value.getTime(), pad(value.getUTCMilliseconds(), 3));
+      },
+    },
+  ],
+  [
+    'Decimal',
+    {
+      expected: 'a plain decimal string with no exponent, such as "12.50"',
+      returned: 'a plain decimal string or a bigint, never a number',
+      input: parseDecimalText,
+      output(value) {
+        if (typeof value === 'bigint') return value.toString();
+        return typeof value === 'string' ? parseDecimalText(value) : undefined;
+      },
+    },
+  ],
+  ['Cursor', STRING],
+]);
+
+/** The rule of the scalar `name`, or undefined for one GraphQL itself defines. */
+export function scalarRule(name: string): ScalarRule | undefined {
+  return RULES.get(name) ?? (BUILT_IN.has(name) ? undefined : STRING);
+}
+
+const BUILT_IN: ReadonlySet<string> = new Set(['ID', 'String', 'Int', 'Float', 'Boolean']);
 
 /**
- * Gives the schema's framework scalars their wire forms. Each schema built by
- * `buildASTSchema` has its own scalar objects, so this changes only this schema.
- * Default values were read while the schema was built, before the scalars had
- * their rules, so they are read again here; one that doesn't fit is a problem.
+ * Gives a schema's own scalars their wire forms. Each schema built by
+ * `buildASTSchema` has its own scalar objects, so this changes only this
+ * schema. Default values were read while the schema was built, before the
+ * scalars had their rules; inputs.ts applies the rules to those as it decodes.
  */
-export function applyFrameworkScalars(schema: GraphQLSchema): string[] {
-  for (const [name, rule] of Object.entries(RULES)) {
-    const type = schema.getType(name);
-    if (!isScalarType(type)) continue;
+export function applyScalarRules(schema: GraphQLSchema): void {
+  for (const type of Object.values(schema.getTypeMap())) {
+    if (!isScalarType(type) || isSpecifiedScalarType(type)) continue;
+    const { name } = type;
+    const rule = scalarRule(name)!;
     const read = (text: unknown): string => {
       const value = typeof text === 'string' ? rule.input(text) : undefined;
-      if (value === undefined) refuse(`${name} must be ${rule.expected}.`);
+      if (value === undefined) throw new GraphQLError(`${name} must be ${rule.expected}.`);
       return value;
     };
     type.parseValue = read;
     type.parseLiteral = (node: ValueNode) => {
       // Only a string literal: an Int or Float literal would invite clients to send JSON numbers.
-      if (node.kind !== Kind.STRING) refuse(`${name} must be ${rule.expected}, written as a string.`);
+      if (node.kind !== Kind.STRING) throw new GraphQLError(`${name} must be ${rule.expected}, written as a string.`);
       return read(node.value);
     };
-    type.serialize = (value: unknown) => rule.output(value);
+    type.serialize = (value: unknown) => {
+      const text = rule.output(value);
+      if (text === undefined) throw new GraphQLError(`${name} must be ${rule.returned}.`);
+      return text;
+    };
   }
-  return rereadDefaults(schema);
-}
-
-function rereadDefaults(schema: GraphQLSchema): string[] {
-  const problems: string[] = [];
-  const reread = (owner: string, item: GraphQLArgument | GraphQLInputField) => {
-    const node = item.astNode?.defaultValue;
-    if (!node) return;
-    const value = valueFromAST(node, item.type);
-    if (value === undefined) problems.push(`${owner}.${item.name} has a default value that isn't a valid ${String(item.type)}`);
-    else {
-      const bad = invalidIdIn(item.type, value, '');
-      if (bad !== undefined) problems.push(`${owner}.${item.name} has a default value${bad} that isn't a valid ID: expected 26 Crockford base32 characters`);
-      item.defaultValue = value;
-    }
-  };
-  for (const type of Object.values(schema.getTypeMap())) {
-    if (type.name.startsWith('__')) continue;
-    if (isObjectType(type)) {
-      for (const field of Object.values(type.getFields())) for (const arg of field.args) reread(`${type.name}.${field.name}`, arg);
-    } else if (isInputObjectType(type)) {
-      for (const field of Object.values(type.getFields())) reread(type.name, field);
-    }
-  }
-  return problems;
-}
-
-/**
- * Where in a default value an `ID` isn't in wire form: '' for the value
- * itself, otherwise a path such as ` at [1]` or ` at .first`. Undefined when
- * every ID in it is valid. graphql-js reads a default with the built-in `ID`
- * rules, which take any string or integer, so this is the only check.
- */
-function invalidIdIn(type: GraphQLInputType, value: unknown, path: string): string | undefined {
-  if (value === null || value === undefined) return undefined;
-  const t = getNullableType(type) as GraphQLInputType;
-  if (isListType(t)) {
-    const items = Array.isArray(value) ? value : [value];
-    for (const [i, v] of items.entries()) {
-      const bad = invalidIdIn(t.ofType as GraphQLInputType, v, `${path}[${i}]`);
-      if (bad !== undefined) return bad;
-    }
-    return undefined;
-  }
-  if (isInputObjectType(t)) {
-    const input = value as Record<string, unknown>;
-    for (const [name, field] of Object.entries(t.getFields())) {
-      if (!Object.hasOwn(input, name)) continue;
-      const bad = invalidIdIn(field.type, input[name], `${path}.${name}`);
-      if (bad !== undefined) return bad;
-    }
-    return undefined;
-  }
-  if (isScalarType(t) && t.name === 'ID') return isWireId(value) ? undefined : path === '' ? '' : ` at ${path}`;
-  return undefined;
 }

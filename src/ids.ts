@@ -58,12 +58,14 @@ function random74(): bigint {
 }
 
 /**
- * A new UUIDv7 (RFC 9562), in the standard 36-character form. IDs made by one
- * process sort in the order they were made: within the same millisecond, or
- * if the clock goes back, the 74 random bits are advanced by a random step
- * instead of drawn afresh.
+ * A new UUIDv7, lower case, for a handler to give a record it
+ * creates. Each one sorts after every one this process made before
+ * it, as a UUID and in the wire form. Between processes, IDs sort
+ * by their clocks, to the millisecond.
  */
 export function newId(): string {
+  // Within one millisecond, or when the clock goes back, the 74 random bits
+  // are advanced by a random step instead of drawn afresh, so order holds.
   let ms = Date.now();
   let rand: bigint;
   if (ms > lastMs) {
@@ -84,9 +86,4 @@ export function newId(): string {
   const n = (BigInt(ms) << 80n) | (0x7n << 76n) | (randA << 64n) | (0x2n << 62n) | randB;
   const hex = n.toString(16).padStart(32, '0');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-/** A new UUIDv7 in wire form. */
-export function newWireId(): string {
-  return encodeId(newId())!;
 }

@@ -1,69 +1,50 @@
-import { describe, it, before, after } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { Sql } from 'postgres';
-import {
-  badInput,
-  createCommandRunner,
-  decodeId,
-  IDEMPOTENCY_KEY_TABLE_SQL,
-  newId,
-  loadTypeDefs,
-  newWireId,
-  TenantWallError,
-  type Caller,
-  type CommandRunner,
-} from '../../src/index.ts';
-import { SCHEMA_FILES, handlers, notesTable } from '../fixtures/notes/service.ts';
-import { createTestDatabase, ROLES, type TestDatabase } from '../support/cluster.ts';
-import { memoryLogger } from '../support/fake-sql.ts';
+import { TenantWallError } from 'pg-tenant-guard';
+import { BadInputError, newId, type Caller, type CommandRunner, type ExecuteResult } from '../../src/index.ts';
+import { decodeId } from '../../src/ids.ts';
+import { notesTable } from '../fixtures/notes/service.ts';
+import { ROLES } from '../support/cluster.ts';
+import { newWireId } from '../support/ids.ts';
+import { NOTES_MIGRATION, createNotesDatabase, someone, type NotesDatabase } from '../support/notes-database.ts';
 
-const typeDefs = await loadTypeDefs(SCHEMA_FILES);
-const scopes = ['notes:read', 'notes:write'];
-const alice: Caller = { userId: newWireId(), tenantId: newWireId(), roles: ['MEMBER'], scopes };
-const bob: Caller = { userId: newWireId(), tenantId: newWireId(), roles: ['MEMBER'], scopes };
-const json = (value: unknown) => JSON.parse(JSON.stringify(value ?? null));
+const alice = someone();
+const bob = someone();
 
 const ADD = 'mutation ($body: String!) { addNote(body: $body, colour: BLUE) { note { id body colour authorId } errors { __typename ... on BodyTaken { message note { id body } } } } }';
 
+/** The `result` of a call that ran, as loose JSON. */
+function resultOf(answer: ExecuteResult): any {
+  assert.ok('result' in answer, JSON.stringify(answer));
+  return answer.result;
+}
+
 describe('the runner against Postgres', () => {
-  let db: TestDatabase;
-  let sql: Sql;
-  let superuser: Sql;
+  let notes: NotesDatabase;
   let runner: CommandRunner;
-  const logger = memoryLogger();
 
   const add = (caller: Caller, body: string) => runner.execute({ document: ADD, variables: { body }, caller });
-  const bodies = async (caller: Caller) => {
-    const result = await runner.execute({ document: '{ notes { body } }', caller });
-    assert.equal(result.errors, undefined);
-    return json(result.data).notes.map((n: { body: string }) => n.body);
-  };
-  const stored = async (body: string) => (await superuser`select count(*)::int n from note where body = ${body}`)[0]?.n;
+  const bodies = async (caller: Caller) => resultOf(await runner.execute({ document: '{ notes { body } }', caller })).map((n: { body: string }) => n.body);
+  const lastRecord = () => notes.records.at(-1)!;
 
   before(async () => {
-    db = await createTestDatabase('runner');
-    await db.migrate(notesTable(ROLES.service) + IDEMPOTENCY_KEY_TABLE_SQL.replaceAll(':service_login', ROLES.service));
-    sql = db.connect(ROLES.service);
-    superuser = db.connect(ROLES.superuser);
-    runner = await createCommandRunner({ typeDefs, handlers, sql, serviceName: 'notes', logger });
+    notes = await createNotesDatabase('runner');
+    runner = await notes.start();
   });
-  after(async () => {
-    await db.drop();
-  });
+  after(() => notes.db.drop());
 
-  it('adds a note in the caller’s tenant, with a new wire-form ID and the caller as author', async () => {
-    const result = await add(alice, 'milk');
-    assert.equal(result.errors, undefined);
-    const { note, errors } = json(result.data).addNote;
+  it("adds a note in the caller's tenant, with a new wire-form ID and the caller as author", async () => {
+    const answer = await add(alice, 'milk');
+    assert.equal(answer.outcome, 'ok');
+    const { note, errors } = resultOf(answer);
     assert.deepEqual(errors, []);
     assert.match(note.id, /^[0-9a-hjkmnp-tv-z]{26}$/);
     assert.equal(note.authorId, alice.userId);
-    const [row] = await superuser`select tenant_id, author_id from note where id = ${decodeId(note.id)!}`;
-    assert.equal(row?.tenant_id, decodeId(alice.tenantId));
-    assert.equal(row?.author_id, decodeId(alice.userId));
+    const [row] = await notes.superuser`select tenant_id, author_id from note where id = ${decodeId(note.id)!}`;
+    assert.deepEqual({ ...row }, { tenant_id: decodeId(alice.tenantId), author_id: decodeId(alice.userId) });
   });
 
-  it('shows each tenant only its own notes, though the handler’s SQL names no tenant', async () => {
+  it("shows each tenant only its own notes, though the handler's SQL names no tenant", async () => {
     await add(alice, 'eggs');
     await add(bob, 'bread');
     assert.deepEqual(await bodies(alice), ['milk', 'eggs']);
@@ -71,185 +52,140 @@ describe('the runner against Postgres', () => {
   });
 
   it('applies uniqueness within the tenant only, and reports the clash as a declared error', async () => {
-    const theirs = json((await add(bob, 'milk')).data).addNote;
-    assert.deepEqual(theirs.errors, [], 'another tenant may use the same body');
-    const again = json((await add(alice, 'milk')).data).addNote;
-    assert.equal(again.note, null);
-    assert.equal(again.errors[0].__typename, 'BodyTaken');
-    assert.equal(again.errors[0].note.body, 'milk');
-    assert.equal(await stored('milk'), 2);
+    assert.equal((await add(bob, 'milk')).outcome, 'ok', 'another tenant may use the same body');
+    const again = await add(alice, 'milk');
+    assert.equal(again.outcome, 'declaredError');
+    const { note, errors } = resultOf(again);
+    assert.equal(note, null);
+    assert.equal(errors[0].__typename, 'BodyTaken');
+    assert.equal(errors[0].note.body, 'milk');
+    assert.equal(await notes.stored('milk'), 2);
   });
 
   it("can't read, find or remove another tenant's note by its ID", async () => {
-    const milk = json((await runner.execute({ document: '{ notes { id body } }', caller: alice })).data).notes[0];
-    const read = await runner.execute({ document: `{ note(id: "${milk.id}") { id } }`, caller: bob });
-    assert.deepEqual(json(read.data), { note: null });
+    const [milk] = resultOf(await runner.execute({ document: '{ notes { id } }', caller: alice }));
+    const note = (caller: Caller) => runner.execute({ document: `{ note(id: "${milk.id}") { body } }`, caller });
+    const read = await note(bob);
+    assert.equal(read.outcome, 'notFound');
+    assert.deepEqual(read.response, { data: { note: null } });
     const removed = await runner.execute({ document: `mutation { removeNote(id: "${milk.id}") { id errors { __typename } } }`, caller: bob });
-    assert.deepEqual(json(removed.data), { removeNote: { id: null, errors: [{ __typename: 'NotFound' }] } });
-    const mine = await runner.execute({ document: `{ note(id: "${milk.id}") { body } }`, caller: alice });
-    assert.deepEqual(json(mine.data), { note: { body: 'milk' } });
+    assert.equal(removed.outcome, 'notFound');
+    assert.deepEqual(removed.response, { data: { removeNote: { id: null, errors: [{ __typename: 'NotFound' }] } } });
+    assert.deepEqual((await note(alice)).response, { data: { note: { body: 'milk' } } });
   });
 
-  it('answers NotFound for a well-formed ID that matches nothing', async () => {
-    const result = await runner.execute({ document: `mutation { removeNote(id: "${newWireId()}") { errors { __typename ... on NotFound { message } } } }`, caller: alice });
-    assert.deepEqual(json(result.data), { removeNote: { errors: [{ __typename: 'NotFound', message: 'No note has that ID.' }] } });
-  });
-
-  it('removes a note and returns its wire-form ID', async () => {
-    const eggs = json((await add(alice, 'to remove')).data).addNote.note;
-    const result = await runner.execute({ document: `mutation { removeNote(id: "${eggs.id.toUpperCase()}") { id errors { __typename } } }`, caller: alice });
-    assert.deepEqual(json(result.data), { removeNote: { id: eggs.id, errors: [] } });
-    assert.equal(await stored('to remove'), 0);
+  it('removes a note named by its ID in capitals, and returns the ID in lower case', async () => {
+    const { note } = resultOf(await add(alice, 'to remove'));
+    const removed = await runner.execute({ document: `mutation { removeNote(id: "${note.id.toUpperCase()}") { id } }`, caller: alice });
+    assert.deepEqual(resultOf(removed), { id: note.id, errors: [] });
+    assert.equal(await notes.stored('to remove'), 0);
   });
 
   it('keeps none of the writes of an operation that returns a declared error', async () => {
-    const result = await runner.execute({ document: 'mutation { addNoteThenRefuse(body: "refused") { errors { __typename } } }', caller: alice });
-    assert.deepEqual(json(result.data), { addNoteThenRefuse: { errors: [{ __typename: 'BodyTaken' }] } });
-    assert.equal(await stored('refused'), 0);
+    const answer = await runner.execute({ document: 'mutation { addNoteThenRefuse(body: "refused") { errors { __typename } } }', caller: alice });
+    assert.equal(answer.outcome, 'declaredError');
+    assert.equal(await notes.stored('refused'), 0);
   });
 
-  it('keeps none of the writes of an operation that throws, and tells the caller nothing internal', async () => {
-    const result = await runner.execute({ document: 'mutation { addNoteThenThrow(body: "thrown") { note { id } } }', caller: alice });
-    assert.equal(result.errors?.[0]?.message, 'Unexpected error.');
-    assert.doesNotMatch(JSON.stringify(result), /secret|srv|line 42/);
-    assert.equal(await stored('thrown'), 0);
-    assert.ok(logger.entries.some((e) => e.message === 'addNoteThenThrow failed' && JSON.stringify(e.details).includes('secret internal detail')));
+  it('keeps none of the writes of an operation that throws, and neither tells nor logs what it said', async () => {
+    const answer = await runner.execute({ document: 'mutation { addNoteThenThrow(body: "thrown") { note { id } } }', caller: alice });
+    assert.deepEqual(answer.response, { errors: [{ message: 'Unexpected error.', extensions: { code: 'INTERNAL_SERVER_ERROR' } }] });
+    assert.equal(answer.outcome, 'internal');
+    assert.equal(await notes.stored('thrown'), 0);
+    const record = lastRecord();
+    assert.equal(record.operation, 'addNoteThenThrow');
+    assert.ok(record.errors[0]!.stack.some((entry) => /service\.ts:\d+:\d+$/.test(entry)), 'it says where');
+    assert.doesNotMatch(JSON.stringify(record), /secret|thrown/);
   });
 
-  it('keeps none of the writes of an operation whose result the schema can’t carry', async () => {
-    const result = await runner.execute({ document: 'mutation { addNoteBadResult(body: "bad result") { note { id } } }', caller: alice });
-    assert.equal(result.errors?.[0]?.extensions['code'], 'INTERNAL_SERVER_ERROR');
-    assert.equal(await stored('bad result'), 0);
+  it("keeps none of the writes of an operation whose result the schema can't carry, and logs where it is", async () => {
+    const answer = await runner.execute({ document: 'mutation { addNoteBadResult(body: "bad result") { note { id } } }', caller: alice });
+    assert.equal(answer.outcome, 'internal');
+    assert.equal(await notes.stored('bad result'), 0);
+    assert.equal(lastRecord().resultPath, 'addNoteBadResult.note.colour');
   });
 
-  it('hides the constraint, SQL and value of a database error, and logs them', async () => {
-    const result = await runner.execute({ document: 'mutation { addNoteTwice(body: "twice") { note { id } } }', caller: alice });
-    assert.equal(result.errors?.[0]?.message, 'Unexpected error.');
-    assert.doesNotMatch(JSON.stringify(result), /note_body_key|23505|insert|twice/);
-    assert.equal(await stored('twice'), 0);
-    const entry = logger.entries.find((e) => e.message === 'addNoteTwice failed');
-    const error = entry?.details?.['error'] as Record<string, unknown>;
-    assert.equal(error['code'], '23505');
-    assert.equal(error['constraint_name'], 'note_body_key');
+  it('logs the names a database error gives, and no value, SQL or message', async () => {
+    const answer = await runner.execute({ document: 'mutation { addNoteTwice(body: "pair") { note { id } } }', caller: alice });
+    assert.equal(answer.outcome, 'internal');
+    assert.doesNotMatch(JSON.stringify(answer), /note_body_key|23505|insert|pair/);
+    assert.equal(await notes.stored('pair'), 0);
+    const { type, code, schema, table, column, constraint, stack } = lastRecord().errors[0]!;
+    assert.deepEqual({ type, code, schema, table, column, constraint }, { type: 'PostgresError', code: '23505', schema: 'public', table: 'note', column: null, constraint: 'note_body_key' });
+    assert.ok(stack.length > 0);
+    assert.doesNotMatch(JSON.stringify(lastRecord()), /insert|duplicate|pair|Key \(/i);
   });
 
   it('runs a query where it cannot write: the write fails and nothing changes', async () => {
-    const before = (await superuser`select count(*)::int n from note`)[0]?.n;
-    const result = await runner.execute({ document: 'query { writeFromQuery(body: "from a query") { id } }', caller: alice });
-    assert.equal(result.errors?.[0]?.extensions['code'], 'INTERNAL_SERVER_ERROR');
-    assert.equal((await superuser`select count(*)::int n from note`)[0]?.n, before);
-    const entry = logger.entries.find((e) => e.message === 'writeFromQuery failed');
-    assert.equal((entry?.details?.['error'] as Record<string, unknown>)['code'], '25006');
+    const answer = await runner.execute({ document: 'query { writeFromQuery(body: "from a query") { id } }', caller: alice });
+    assert.equal(answer.outcome, 'internal');
+    assert.equal(await notes.stored('from a query'), 0);
+    assert.equal(lastRecord().errors[0]!.code, '25006');
   });
 
-  it('lets the database read the caller’s tenant, user and roles inside the transaction', async () => {
-    const caller = { ...alice, roles: ['ADMIN', 'MEMBER'] };
-    const result = await runner.execute({ document: '{ transactionSettings { tenantId userId roles readOnly } }', caller });
-    assert.deepEqual(json(result.data).transactionSettings, {
-      tenantId: decodeId(alice.tenantId),
-      userId: decodeId(alice.userId),
-      roles: 'ADMIN,MEMBER',
-      readOnly: true,
-    });
+  it("lets the database read the caller's tenant, user and declared roles inside the transaction", async () => {
+    const caller = { ...alice, roles: ['ADMIN', 'made,up', 'MEMBER', 'ADMIN'] };
+    const answer = await runner.execute({ document: '{ transactionSettings { roles } }', caller });
+    assert.deepEqual(resultOf(answer), { tenantId: decodeId(alice.tenantId), userId: decodeId(alice.userId), roles: 'ADMIN,MEMBER', readOnly: true });
   });
 
   it('leaves nothing of the caller on the connection once the transaction ends', async () => {
-    const single = db.connect(ROLES.service, { max: 1 });
-    const oneConnection = await createCommandRunner({ typeDefs, handlers, sql: single, serviceName: 'notes', logger });
-    const inside = await oneConnection.execute({ document: '{ transactionSettings { tenantId } }', caller: alice });
-    assert.equal(json(inside.data).transactionSettings.tenantId, decodeId(alice.tenantId));
-    const [after] = await single`
+    const single = notes.db.connect(ROLES.service, { max: 1 });
+    const oneConnection = await notes.start({}, { sql: single });
+    await oneConnection.execute({ document: '{ transactionSettings { tenantId } }', caller: alice });
+    const [left] = await single`
       select coalesce(current_setting('app.tenant_id', true), '') t, coalesce(current_setting('app.user_id', true), '') u,
              coalesce(current_setting('app.roles', true), '') r`;
-    assert.deepEqual({ ...after }, { t: '', u: '', r: '' });
-    const bobs = await oneConnection.execute({ document: '{ notes { body } }', caller: bob });
-    assert.ok(!json(bobs.data).notes.some((n: { body: string }) => n.body === 'eggs'), "the next caller on the connection doesn't see the last one's rows");
+    assert.deepEqual({ ...left }, { t: '', u: '', r: '' });
   });
 
-  it('masks and rolls back an operation whose handler moves the tenant or leaves a temporary table, and logs why', async () => {
-    const other = newWireId();
-    const guarded = await createCommandRunner({
-      typeDefs,
-      sql,
-      serviceName: 'notes',
-      logger,
-      handlers: {
-        ...handlers,
-        async addNote({ tx, args }) {
-          await tx`insert into note (id, body, colour) values (${newId()}, ${args.body}, 'red')`;
-          await tx`select set_config('app.tenant_id', ${decodeId(other)!}, true)`;
-          return { note: null };
-        },
-        async addNoteTwice({ tx, args }) {
-          await tx`insert into note (id, body, colour) values (${newId()}, ${args.body}, 'red')`;
-          await tx`create temporary table carried (body text) on commit drop`;
-          return { note: null };
-        },
+  it('masks and rolls back an operation whose handler moves the tenant, and logs why', async () => {
+    const moving = await notes.start({
+      async addNote({ tx, args }) {
+        await tx`insert into note (id, body, colour) values (${newId()}, ${args['body'] as string}, 'red')`;
+        await tx`select set_config('app.tenant_id', ${newId()}, true)`;
+        return { note: null };
       },
     });
-    const cases = [
-      ['addNote', 'moved tenant', 'mutation { addNote(body: "moved tenant", colour: RED) { note { id } } }'],
-      ['addNoteTwice', 'temp table', 'mutation { addNoteTwice(body: "temp table") { note { id } } }'],
-    ] as const;
-    for (const [name, body, document] of cases) {
-      const before = logger.entries.length;
-      const result = await guarded.execute({ document, caller: alice });
-      assert.equal(result.errors?.[0]?.message, 'Unexpected error.', name);
-      assert.equal(result.errors?.[0]?.extensions['code'], 'INTERNAL_SERVER_ERROR', name);
-      assert.equal(await stored(body), 0, name);
-      const entry = logger.entries.slice(before).find((e) => e.message === `${name} failed`);
-      assert.equal((entry?.details?.['error'] as Record<string, unknown>)['name'], 'TenantTransactionError', name);
-    }
+    const answer = await moving.execute({ document: ADD, variables: { body: 'moved tenant' }, caller: alice });
+    assert.equal(answer.outcome, 'internal');
+    assert.equal(await notes.stored('moved tenant'), 0);
+    assert.equal(lastRecord().errors[0]!.type, 'TenantTransactionError');
   });
 
-  it('keeps nothing a handler wrote before refusing its arguments as bad input', async () => {
-    const refusing = await createCommandRunner({
-      typeDefs,
-      sql,
-      serviceName: 'notes',
-      logger,
-      handlers: {
-        ...handlers,
-        async addNote({ tx, args }) {
-          await tx`insert into note (id, body, colour) values (${newId()}, ${args.body}, 'red')`;
-          throw badInput('That body is refused.');
-        },
+  it('keeps nothing a handler wrote before refusing its arguments as bad input, and logs nothing', async () => {
+    const refusing = await notes.start({
+      async addNote({ tx, args }) {
+        await tx`insert into note (id, body, colour) values (${newId()}, ${args['body'] as string}, 'red')`;
+        throw new BadInputError('That body is refused.');
       },
     });
-    const result = await refusing.execute({ document: ADD, variables: { body: 'refused input' }, caller: alice });
-    assert.equal(result.errors?.[0]?.extensions['code'], 'BAD_USER_INPUT');
-    assert.equal(result.errors?.[0]?.message, 'That body is refused.');
-    assert.equal(await stored('refused input'), 0);
+    const logged = notes.records.length;
+    const answer = await refusing.execute({ document: ADD, variables: { body: 'refused input' }, caller: alice });
+    assert.equal(answer.outcome, 'badInput');
+    assert.deepEqual(answer.response, { errors: [{ message: 'That body is refused.', extensions: { code: 'BAD_USER_INPUT' } }] });
+    assert.equal(await notes.stored('refused input'), 0);
+    assert.equal(notes.records.length, logged);
   });
 
-  it('runs the generated response document for an operation', async () => {
-    const doc = runner.operations.find((op) => op.name === 'addNote')!.responseDocument;
-    const result = await runner.execute({ document: doc, variables: { body: 'generated', colour: 'RED' }, caller: alice });
-    const payload = json(result.data).addNote;
-    assert.deepEqual(Object.keys(payload.note).sort(), ['authorId', 'body', 'colour', 'id']);
-    assert.deepEqual(payload.errors, []);
-    const again = await runner.execute({ document: doc, variables: { body: 'generated', colour: 'RED' }, caller: alice });
-    assert.deepEqual(Object.keys(json(again.data).addNote.errors[0]).sort(), ['__typename', 'message', 'note']);
-  });
-
-  it("answers NotFound for another tenant's note on an idempotent mutation", async () => {
-    const milk = json((await runner.execute({ document: '{ notes { id body } }', caller: alice })).data).notes[0];
-    const result = await runner.execute({ document: `mutation { markNoteRead(id: "${milk.id}") { id errors { __typename } } }`, caller: bob });
-    assert.deepEqual(json(result.data), { markNoteRead: { id: null, errors: [{ __typename: 'NotFound' }] } });
+  it('gives the same result through the generated document as through any other', async () => {
+    const { responseDocument } = runner.service.operations.find((op) => op.name === 'note')!;
+    const { note } = resultOf(await add(alice, 'generated'));
+    const whole = await runner.execute({ document: responseDocument, variables: { id: note.id }, caller: alice });
+    const part = await runner.execute({ document: `{ note(id: "${note.id}") { colour } }`, caller: alice });
+    assert.deepEqual(resultOf(whole), { id: note.id, body: 'generated', colour: 'BLUE', authorId: alice.userId });
+    assert.deepEqual(resultOf(part), resultOf(whole));
+    assert.deepEqual(whole.response, { data: { note: resultOf(whole) } });
+    assert.deepEqual(part.response, { data: { note: { colour: 'BLUE' } } });
   });
 
   it('carries dates, date-times and decimals through Postgres and back in their wire forms', async () => {
-    const result = await runner.execute({
-      document: 'query ($d: Date, $t: DateTime, $n: Decimal) { scalarValues(day: $d, at: $t, amount: $n) { day at amount } }',
+    const answer = await runner.execute({
+      document: 'query ($d: Date, $t: DateTime, $n: Decimal) { scalarValues(day: $d, at: $t, amount: $n) { day } }',
       variables: { d: '2024-02-29', t: '2026-12-01T09:30:00.123456+01:00', n: '-000123456789012345678901234567890.1234567890' },
       caller: alice,
     });
-    assert.equal(result.errors, undefined);
-    assert.deepEqual(json(result.data).scalarValues, {
-      day: '2024-02-29',
-      at: '2026-12-01T08:30:00.123456Z',
-      amount: '-123456789012345678901234567890.1234567890',
-    });
+    assert.deepEqual(resultOf(answer), { day: '2024-02-29', at: '2026-12-01T08:30:00.123456Z', amount: '-123456789012345678901234567890.1234567890' });
   });
 
   it('gives new notes IDs that sort in the order they were added', async () => {
@@ -257,36 +193,159 @@ describe('the runner against Postgres', () => {
     for (const body of ['1', '2', '3', '4', '5', '6']) await add(tenant, body);
     assert.deepEqual(await bodies(tenant), ['1', '2', '3', '4', '5', '6']);
   });
+
+  it('lets a handler go on after a query that failed in a savepoint', async () => {
+    const careful = await notes.start({
+      async addNote({ tx, args }) {
+        await tx.savepoint((inner) => inner`select 1 / 0`).catch(() => {});
+        await tx`insert into note (id, body, colour) values (${newId()}, ${args['body'] as string}, 'red')`;
+        return { note: null };
+      },
+    });
+    const answer = await careful.execute({ document: ADD, variables: { body: 'after a savepoint' }, caller: alice });
+    assert.equal(answer.outcome, 'ok');
+    assert.equal(await notes.stored('after a savepoint'), 1);
+  });
+
+  describe('when a query failed and the handler hid it', () => {
+    const hiding = (then: () => unknown) => {
+      const handler = async ({ tx }: { tx: any }) => {
+        await tx`select 1 / 0`.catch(() => {});
+        return then();
+      };
+      return notes.start({ note: handler, addNote: handler });
+    };
+    const call = { document: ADD, variables: { body: 'x' }, caller: alice };
+
+    it('a null entity is internal, never notFound', async () => {
+      const answer = await (await hiding(() => null)).execute({ document: `{ note(id: "${newWireId()}") { id } }`, caller: alice });
+      assert.equal(answer.outcome, 'internal');
+    });
+
+    it('a result is internal', async () => {
+      assert.equal((await (await hiding(() => ({ note: null }))).execute(call)).outcome, 'internal');
+    });
+
+    it('a declared error and bad input still stand', async () => {
+      assert.equal((await (await hiding(() => taken)).execute(call)).outcome, 'declaredError');
+      const refusing = await hiding(() => {
+        throw new BadInputError('No.');
+      });
+      assert.equal((await refusing.execute(call)).outcome, 'badInput');
+    });
+  });
 });
 
-describe('the runner refuses to start against a database it can’t trust', () => {
-  let db: TestDatabase;
+const taken = { errors: [{ __typename: 'BodyTaken', message: 'Taken.', note: { id: newId(), body: 'x', colour: 'RED', authorId: newId() } }] };
+
+describe('a handler that ends its transaction', () => {
+  let notes: NotesDatabase;
   before(async () => {
-    db = await createTestDatabase('runner_untrusted');
-    await db.migrate(notesTable(ROLES.service).replace('ALTER TABLE note FORCE ROW LEVEL SECURITY;', ''));
+    notes = await createNotesDatabase('ended');
   });
-  after(async () => {
-    await db.drop();
+  after(() => notes.db.drop());
+
+  const endings: Record<string, (tx: any) => Promise<unknown>> = {
+    'commits it': (tx) => tx.unsafe('COMMIT'),
+    'rolls it back': (tx) => tx.unsafe('ROLLBACK'),
+    'commits it and begins another': async (tx) => {
+      await tx.unsafe('COMMIT');
+      await tx.unsafe('BEGIN');
+    },
+    "rolls it back with postgres.js's own tx.rollback()": (tx) => tx.rollback(),
+  };
+  const reports: Record<string, () => unknown> = {
+    'a declared error': () => taken,
+    'bad input': () => {
+      throw new BadInputError('No.');
+    },
+    'a result': () => ({ note: null }),
+  };
+
+  for (const [how, end] of Object.entries(endings)) {
+    for (const [what, report] of Object.entries(reports)) {
+      it(`and ${how} gives internal, not ${what}`, async () => {
+        const runner = await notes.start({
+          async addNote({ tx }) {
+            await end(tx);
+            return report();
+          },
+        });
+        const logged = notes.records.length;
+        const answer = await runner.execute({ document: ADD, variables: { body: 'ended' }, caller: alice });
+        assert.equal(answer.outcome, 'internal');
+        assert.equal(notes.records.length, logged + 1);
+        assert.equal(notes.records.at(-1)!.errors[0]!.type, 'TenantTransactionError');
+      });
+    }
+    it(`and ${how} gives internal, not notFound, when a query finds nothing`, async () => {
+      const runner = await notes.start({
+        async note({ tx }) {
+          await end(tx);
+          return null;
+        },
+      });
+      const answer = await runner.execute({ document: `{ note(id: "${newWireId()}") { id } }`, caller: alice });
+      assert.equal(answer.outcome, 'internal');
+      assert.equal(notes.records.at(-1)!.errors[0]!.type, 'TenantTransactionError');
+    });
+  }
+
+  it('gives internal, with the error that stopped the check, when the connection is lost', async () => {
+    const runner = await notes.start({
+      async addNote({ tx }) {
+        const [row] = await tx`select pg_backend_pid() as pid`;
+        await notes.superuser`select pg_terminate_backend(${row!['pid']})`;
+        return taken;
+      },
+    });
+    const answer = await runner.execute({ document: ADD, variables: { body: 'lost' }, caller: alice });
+    assert.equal(answer.outcome, 'internal');
+    const [error] = notes.records.at(-1)!.errors;
+    assert.ok(error!.code, 'it names the error');
+    assert.notEqual(error!.type, 'TenantTransactionError');
   });
 
-  it('naming a tenant table whose row-level security is not forced', async () => {
-    await assert.rejects(
-      createCommandRunner({ typeDefs, handlers, sql: db.connect(ROLES.service), serviceName: 'notes', logger: memoryLogger() }),
-      (error: unknown) => error instanceof TenantWallError && error.gaps.some((g) => g.check === 'rls_not_forced' && g.object === 'note'),
+  it('leaves the pool usable', async () => {
+    const runner = await notes.start();
+    assert.equal((await runner.execute({ document: ADD, variables: { body: 'fine again' }, caller: alice })).outcome, 'ok');
+  });
+});
+
+describe('schemas', () => {
+  let notes: NotesDatabase;
+  before(async () => {
+    notes = await createNotesDatabase(
+      'schemas',
+      `CREATE SCHEMA "Odd name"; GRANT USAGE ON SCHEMA "Odd name" TO ${ROLES.service}; SET search_path = "Odd name"; ${NOTES_MIGRATION}`,
     );
   });
+  after(() => notes.db.drop());
 
-  it('naming the table when the login owns it', async () => {
-    await assert.rejects(
-      createCommandRunner({ typeDefs, handlers, sql: db.connect(ROLES.owner), serviceName: 'notes', logger: memoryLogger() }),
-      (error: unknown) => error instanceof TenantWallError && error.gaps.some((g) => g.check === 'login_owns_or_is_member_of_owner' && g.object === 'note'),
-    );
+  it("are where a handler's tables and the key table are found", async () => {
+    const runner = await notes.start({}, { schemas: ['Odd name'] });
+    const document = 'mutation { addNote(body: "elsewhere", colour: RED, idempotencyKey: "k") { note { id } } }';
+    const first = await runner.execute({ document, caller: alice });
+    assert.equal(first.outcome, 'ok', JSON.stringify(notes.records));
+    assert.deepEqual(await runner.execute({ document, caller: alice }), first);
+  });
+});
+
+describe('the runner refuses to start against a database with a gap in the tenant wall', () => {
+  let notes: NotesDatabase;
+  before(async () => {
+    notes = await createNotesDatabase('untrusted', notesTable(ROLES.service).replace('ALTER TABLE note FORCE ROW LEVEL SECURITY;', ''));
+  });
+  after(() => notes.db.drop());
+
+  it("with pg-tenant-guard's own error, for the pool and for a named connection", async () => {
+    const gap = (error: unknown) => error instanceof TenantWallError && error.gaps.some((g) => g.check === 'rls_not_forced');
+    await assert.rejects(notes.start(), gap);
+    await assert.rejects(notes.start({}, { wallCheck: { connectionUrl: notes.db.url(ROLES.service) } }), gap);
   });
 
   it('when the login is a superuser', async () => {
-    await assert.rejects(
-      createCommandRunner({ typeDefs, handlers, sql: db.connect(ROLES.superuser), serviceName: 'notes', logger: memoryLogger() }),
-      (error: unknown) => error instanceof TenantWallError && error.gaps.some((g) => g.check === 'login_is_superuser'),
-    );
+    const gap = (error: unknown) => error instanceof TenantWallError && error.gaps.some((g) => g.check === 'login_is_superuser');
+    await assert.rejects(notes.start({}, { sql: notes.superuser }), gap);
   });
 });

@@ -1,12 +1,7 @@
 // Handlers and table for the notes test service. Handlers never name the
 // tenant: the table's default and its policy supply it.
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { TransactionSql } from 'postgres';
-import { declaredError, newId, type Handler } from '../../../src/index.ts';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-export const SCHEMA_FILES = [path.join(here, 'framework.graphql'), path.join(here, 'schema.graphql')];
+import { newId, type Handler } from '../../../src/index.ts';
 
 export function notesTable(serviceLogin: string): string {
   return `
@@ -73,11 +68,11 @@ export const handlers: Record<string, Handler> = {
     const row = await insertNote(tx, args.body, args.colour);
     if (row) return { note: toNote(row) };
     const [existing] = await tx<NoteRow[]>`select id, body, colour, author_id from note where body = ${args.body}`;
-    return { note: null, errors: [declaredError('BodyTaken', { message: 'A note with that body exists.', note: toNote(existing!) })] };
+    return { note: null, errors: [{ __typename: 'BodyTaken', message: 'A note with that body exists.', note: toNote(existing!) }] };
   },
   async addNoteThenRefuse({ tx, args }) {
     const row = await insertNote(tx, args.body);
-    return { note: null, errors: [declaredError('BodyTaken', { message: 'Refused after writing.', note: toNote(row!) })] };
+    return { note: null, errors: [{ __typename: 'BodyTaken', message: 'Refused after writing.', note: toNote(row!) }] };
   },
   async addNoteThenThrow({ tx, args }) {
     await insertNote(tx, args.body);
@@ -94,12 +89,12 @@ export const handlers: Record<string, Handler> = {
   },
   async removeNote({ tx, args }) {
     const deleted = await tx`delete from note where id = ${args.id}`;
-    if (deleted.count === 0) return { id: null, errors: [declaredError('NotFound', { message: 'No note has that ID.' })] };
+    if (deleted.count === 0) return { id: null, errors: [{ __typename: 'NotFound', message: 'No note has that ID.' }] };
     return { id: args.id };
   },
   async markNoteRead({ tx, args }) {
     const [row] = await tx`select id from note where id = ${args.id}`;
-    if (!row) return { id: null, errors: [declaredError('NotFound', { message: 'No note has that ID.' })] };
+    if (!row) return { id: null, errors: [{ __typename: 'NotFound', message: 'No note has that ID.' }] };
     return { id: args.id };
   },
   // Through Postgres and back: the date comes back as postgres.js's JS Date,

@@ -1,423 +1,325 @@
 import {
   GraphQLError,
+  GraphQLIncludeDirective,
+  GraphQLSkipDirective,
   execute as graphqlExecute,
-  isObjectType,
-  parse,
-  validate,
-  type DocumentNode,
+  getArgumentValues,
+  getDirectiveValues,
+  getVariableValues,
+  typeFromAST,
   type ExecutionResult,
-  type GraphQLFieldResolver,
-  type GraphQLSchema,
+  type GraphQLInputType,
 } from 'graphql';
-import type { Sql, TransactionSql } from 'postgres';
-import { assertTenantWall, tenantTransaction, type WallCheckOptions } from 'pg-tenant-guard';
-import { CALLER_KEY, callerProblem, type Caller } from './caller.ts';
-import { IDEMPOTENCY_KEY, checkKey, keyTableProblem, runOncePerKey } from './idempotency.ts';
-import { decodeId } from './ids.ts';
-import { MASKED_MESSAGE, ServiceDefinitionError, badInput, internalError, isBadInputRefusal, notAllowed, outcomeError } from './errors.ts';
-import { linkProblem } from './link-selections.ts';
-import { consoleLogger, errorDetails, type Logger } from './logging.ts';
-import { oneOperationProblem } from './one-operation.ts';
-import { OUTCOME_CODES } from './outcomes.ts';
-import { isEntityType } from './link-positions.ts';
-import { generateResponseDocument } from './response-documents.ts';
-import { applyFrameworkScalars } from './scalars.ts';
-import { buildServiceSchema, declaredRoles, readOperations, type Effect, type Operation, type OperationKind } from './schema.ts';
-import { decodeArguments, prepareOutput } from './values.ts';
+import { TenantTransactionError, tenantTransaction } from 'pg-tenant-guard';
+import type { TransactionSql } from 'postgres';
+import { checkCaller, type CheckedCaller } from './caller.ts';
+import { checkDocument, type CheckedDocument } from './documents.ts';
+import { BadInputError, ServiceDefinitionError } from './errors.ts';
+import { failureRecord, logSafely, logToConsole } from './failure-record.ts';
+import { IDEMPOTENCY_KEY, claimKey, keyedCall, rememberResult, type KeyedCall } from './idempotency.ts';
+import { decodeArguments, decodeInput, keyProblem } from './inputs.ts';
+import { NOT_FOUND_TYPENAME, OUTCOME_CODES } from './outcomes.ts';
+import { report, type Problems } from './problems.ts';
+import { declaredErrorsIn, resultReader, withLinkObjects, type ResultReader } from './results.ts';
+import { copyDefinition, descriptionOf, prepareService, type PreparedOperation } from './service.ts';
+import { checkDatabase, namedConnection } from './startup-check.ts';
+import type { CommandRunner, CommandRunnerOptions, DeclaredErrorValue, ExecuteRequest, ExecuteResult, GraphQLResponse, Handler, JsonValue } from './types.ts';
 
-/** What a handler gets. Its SQL never names the tenant: the transaction is already confined to it. */
-export interface HandlerContext<Args = Record<string, unknown>> {
-  /**
-   * The operation's arguments: every ID as a UUID, a `Date` as
-   * 'YYYY-MM-DD', a `DateTime` as an RFC 3339 string in UTC, a `Decimal` as
-   * a plain decimal string.
-   */
-  args: Args;
-  /** The tenant-scoped transaction. Read-only for a query. */
-  tx: TransactionSql;
-  /** Who called, with the user as a UUID and only the roles the schema declares. */
-  caller: { userId: string; roles: readonly string[] };
-  operation: { name: string; kind: OperationKind };
+/** The whole of what a caller learns of an `internal` outcome. */
+const INTERNAL_MESSAGE = 'Unexpected error.';
+
+const NOT_FOUND_MESSAGE = 'Nothing was found in this tenant.';
+
+function refusedResponse(outcome: 'badInput' | 'missingScope' | 'notAllowed' | 'internal', errors: readonly GraphQLError[]): GraphQLResponse {
+  return {
+    errors: errors.map((error) => ({
+      message: error.message,
+      ...(error.locations?.length ? { locations: error.locations.map(({ line, column }) => ({ line, column })) } : {}),
+      extensions: { code: OUTCOME_CODES[outcome].graphql },
+    })),
+  };
 }
 
-/**
- * One operation's code. It returns the operation's result with UUIDs for IDs,
- * and each link to another entity as that entity's ID or as an object carrying
- * its `id` (whatever else the object holds is dropped).
- * For a payload, putting any declared error in `errors` rolls back the
- * operation's writes and returns the payload as it is. Throwing anything is an
- * unexpected failure: rolled back, logged and masked.
- */
-export type Handler<Args = any> = (context: HandlerContext<Args>) => unknown;
-
-/** A declared error for a payload's `errors` list: `declaredError('NotFound', { message: '…' })`. */
-export function declaredError<F extends { message: string }>(typename: string, fields: F): F & { __typename: string } {
-  return { __typename: typename, ...fields };
+function refusal(outcome: 'badInput' | 'notAllowed' | 'internal', problem: string | readonly GraphQLError[]): ExecuteResult {
+  const errors = typeof problem === 'string' ? [new GraphQLError(problem)] : problem;
+  return { outcome, message: errors.map((e) => e.message).join(' '), response: refusedResponse(outcome, errors) };
 }
 
-export interface CommandRunnerOptions {
-  /** SDL sources: the service's schema and the framework's declarations. See `loadTypeDefs`. */
-  typeDefs: readonly string[];
-  /** One handler per query and mutation, keyed by the operation's name. */
-  handlers: Readonly<Record<string, Handler>>;
-  /** A postgres.js pool logged in as the service's own login, which owns no tables. */
-  sql: Sql;
-  /** The service's name, which its scopes start with: `<name>:read` and `<name>:write`. */
-  serviceName: string;
-  logger?: Logger;
-  /** Which schemas the startup wall check covers. Every non-system schema by default. */
-  wallCheck?: WallCheckOptions;
-}
-
-export interface ExecuteRequest {
-  /** Document text, or a document already parsed. Either way it is validated against the runner's schema. */
-  document: string | DocumentNode;
-  variables?: Readonly<Record<string, unknown>> | null;
-  operationName?: string | null;
-  caller: Caller;
-}
-
-/** One operation, as plain data for the surfaces. */
-export interface OperationInfo {
-  readonly name: string;
-  readonly kind: OperationKind;
-  readonly description: string | null;
-  /** The roles `@allow` lets call it. */
-  readonly allow: readonly string[];
-  /** `@effect(kind:)`; null for a query. */
-  readonly effect: Effect | null;
-  /** `@effect(idempotent:)`; false for a query. */
-  readonly idempotent: boolean;
-  /** The generated GraphQL document every surface but GraphQL runs. Its variables are the operation's arguments. */
-  readonly responseDocument: string;
-  /**
-   * Whether a null result means nothing in the tenant has the ID asked for:
-   * true when the result is a nullable entity. Any other null result (a
-   * nullable list, scalar, enum or value type) is an ordinary success.
-   */
-  readonly nullIsNotFound: boolean;
-}
-
-export interface CommandRunner {
-  /** The schema with every operation's resolver attached. */
-  readonly schema: GraphQLSchema;
-  readonly operations: readonly OperationInfo[];
-  /** The GraphQL context value carrying a caller, for servers that call graphql-js themselves. */
-  contextFor(caller: Caller): Record<string, unknown>;
-  /**
-   * The one in-process entry point: runs a document for a caller and returns
-   * a result with internals masked. A document that doesn't parse or validate,
-   * doesn't run exactly one operation, or selects more of a linked entity
-   * than its ID, is refused as bad input before anything runs.
-   */
-  execute(request: ExecuteRequest): Promise<ExecutionResult>;
-  /**
-   * Why `execute` would refuse `document` whoever sent it, one line each: it
-   * doesn't parse, doesn't validate against `schema`, doesn't run exactly
-   * one operation, or selects more of a linked entity than its ID. Empty when
-   * it would run. For a surface to check each
-   * document registered with it at startup, and refuse to start on any problem.
-   */
-  documentProblems(document: string | DocumentNode): string[];
-}
-
-/**
- * The most tokens a document sent as text may hold; past it, parsing stops
- * and the document is bad input. A document here runs one operation, and the
- * largest a service is likely to register is a few hundred tokens, so this is
- * far above any real one; it keeps the work a caller's text can ask for small
- * next to what the body limit alone would let through.
- */
-export const MAX_DOCUMENT_TOKENS = 10_000;
-
-/**
- * What a caller is told when a document nests so deeply that reading it runs
- * out of stack. The token limit doesn't rule that out (some 2,500 levels of
- * nesting fit in it), and no fixed limit can: how deep is too deep depends on
- * the stack left.
- */
-export const DOCUMENT_TOO_DEEP = 'The document is nested too deeply.';
-
-class DeclaredErrorRollback extends Error {
-  readonly payload: unknown;
-  constructor(payload: unknown) {
-    super('declared error');
-    this.payload = payload;
+/** Thrown inside a transaction to roll it back and end the call with `result`. */
+class RolledBack extends Error {
+  readonly result: ExecuteResult;
+  constructor(result: ExecuteResult) {
+    super('rolled back');
+    this.result = result;
   }
 }
 
-const KNOWN_GRAPHQL_CODES = new Set<unknown>(Object.values(OUTCOME_CODES).map((row) => row.graphql));
-
-interface PreparedService {
-  schema?: GraphQLSchema;
-  operations: Operation[];
-  roles: Set<string>;
-  responseDocuments: Map<string, string>;
-  problems: string[];
+/** An operation ready to run. */
+interface RunnableOperation extends PreparedOperation {
+  readonly handler: Handler;
+  readonly reader: ResultReader;
 }
 
+/** A call that passed steps 1 to 4. */
+interface AdmittedCall {
+  readonly operation: RunnableOperation;
+  readonly caller: CheckedCaller;
+  readonly args: Record<string, unknown>;
+  readonly keyed: KeyedCall | undefined;
+  /** What the document selects from the operation's result. */
+  readonly respond: (result: JsonValue) => GraphQLResponse;
+}
+
+// One fixed name: it is set before the handler runs, and goes with the transaction it was set in.
+const SAVEPOINT = 'graphql_command_runner_start';
+
 /**
- * Everything the runner reads from the type definitions alone: the schema
- * with the framework's scalars and idempotency keys, each operation, the
- * declared roles and each generated response document, with every problem
- * that stops the schema being served.
+ * Undoes everything since the call's savepoint, the claim of its key
+ * included, and so proves the transaction is still the one the runner opened:
+ * no other has that savepoint. It works in one that a failed query aborted.
+ * Throws a `TenantTransactionError` when the transaction is another or none,
+ * and whatever stopped the statement when that settles neither.
  */
-function prepareService(typeDefs: readonly string[]): PreparedService {
-  const built = buildServiceSchema(typeDefs);
-  const problems = [...built.problems];
-  const schema = built.schema;
-  if (!schema) return { operations: [], roles: new Set(), responseDocuments: new Map(), problems };
-  problems.push(...applyFrameworkScalars(schema));
-
-  const { operations, problems: operationProblems } = readOperations(schema);
-  problems.push(...operationProblems);
-
-  const names = new Map<string, Operation>();
-  for (const op of operations) {
-    const clash = names.get(op.name);
-    if (clash) problems.push(`${op.name} is both a ${clash.kind} and a ${op.kind}, so one handler can't serve both`);
-    names.set(op.name, op);
+async function undoIfStillOpen(tx: TransactionSql): Promise<void> {
+  try {
+    await tx.unsafe(`ROLLBACK TO SAVEPOINT ${SAVEPOINT}`);
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    // No transaction, no such savepoint in it, or one ended through postgres.js's own `tx.rollback()`.
+    if (code === '25P01' || code === '3B001' || code === 'TRANSACTION_ROLLED_BACK') throw new TenantTransactionError('transaction_ended');
+    throw error;
   }
-  const roles = declaredRoles(schema);
-  if (roles.size === 0) problems.push('the schema declares no roles: add an enum Role');
-  for (const op of operations) {
-    const unknown = op.allow.filter((r) => !roles.has(r));
-    if (unknown.length) problems.push(`${op.name} allows roles the schema doesn't declare: ${unknown.join(', ')}`);
-  }
-
-  const responseDocuments = new Map<string, string>();
-  for (const op of operations) {
-    const generated = generateResponseDocument(schema, op);
-    problems.push(...generated.problems);
-    if (generated.document) responseDocuments.set(op.name, generated.document);
-  }
-  return { schema, operations, roles, responseDocuments, problems };
 }
 
-function operationInfo(schema: GraphQLSchema, operations: readonly Operation[], responseDocuments: ReadonlyMap<string, string>): readonly OperationInfo[] {
-  return Object.freeze(
-    operations.map((op) =>
-      Object.freeze({
-        name: op.name,
-        kind: op.kind,
-        description: op.description,
-        allow: Object.freeze([...op.allow]),
-        effect: op.effect,
-        idempotent: op.idempotent,
-        responseDocument: responseDocuments.get(op.name)!,
-        nullIsNotFound: isObjectType(op.field.type) && isEntityType(schema, op.field.type),
-      }),
-    ),
-  );
+/** A copy of the handlers, and the problems with them. */
+function readHandlers(given: unknown, operationNames: readonly string[], problems: Problems): ReadonlyMap<string, Handler> {
+  const entries = new Map<string, unknown>(Object.entries(given !== null && typeof given === 'object' ? given : {}));
+  for (const name of new Set(operationNames)) {
+    if (!entries.has(name)) report(problems, 'handler_missing', name, 'it has no handler');
+    else if (typeof entries.get(name) !== 'function') report(problems, 'handler_not_function', name, 'its handler is not a function');
+  }
+  for (const name of entries.keys()) {
+    if (!operationNames.includes(name)) report(problems, 'handler_unknown', name, 'it has a handler, and the schema has no such operation');
+  }
+  return entries as Map<string, Handler>;
 }
 
-/** The schema and operations a runner would serve from `typeDefs`. */
-export interface ServiceDescription {
-  /** The schema as served: the framework's scalars applied, `idempotencyKey` added. No resolvers are attached. */
-  readonly schema: GraphQLSchema;
-  readonly operations: readonly OperationInfo[];
+/** The schemas a transaction may use, in the form pg-tenant-guard's `TenantScope` takes them. */
+function readSchemas(given: unknown, problems: Problems): readonly string[] {
+  if (given === undefined) return ['public'];
+  const schemas: unknown[] = Array.isArray(given) ? Array.from(given as unknown[]) : [];
+  if (schemas.length === 0 || !schemas.every((s) => typeof s === 'string' && s !== '' && !s.startsWith('pg_') && !s.includes('\0'))) {
+    report(problems, 'schemas_invalid', 'schemas', 'it must be a list of at least one schema name, none of them empty or starting with pg_');
+  }
+  return schemas as string[];
 }
 
 /**
- * What `createCommandRunner` would serve from `typeDefs`, with no database
- * and no handlers: for build tools such as a contract generator. Throws a
- * `ServiceDefinitionError` naming every problem the runner would refuse to
- * start on that comes from the schema alone.
- */
-export function describeService(typeDefs: readonly string[]): ServiceDescription {
-  const { schema, operations, responseDocuments, problems } = prepareService(typeDefs);
-  if (!schema || problems.length) throw new ServiceDefinitionError(problems);
-  return { schema, operations: operationInfo(schema, operations, responseDocuments) };
-}
-
-/**
- * Builds the schema, matches handlers to operations one to one, generates
- * each operation's response document, and checks that the database login
- * can't see past the tenant wall. Rejects with a `ServiceDefinitionError`
- * naming every problem, or a `TenantWallError` naming every gap, so a service
- * that can't be served never starts.
+ * Checks a service and its database, and only then resolves to the
+ * runner, so nothing that can run an operation exists before the
+ * check passes. The service's definition is checked first, with no
+ * database. Then, within 30 seconds in all:
+ *
+ * - pg-tenant-guard's `assertTenantWall` runs on the connection
+ *   `wallCheck` names, or on `sql` when it names none. A named
+ *   connection that fails refuses the start; `sql` is never tried
+ *   in its place.
+ * - When one is named, the runner proves that `sql` reaches the same
+ *   live database. The named connection is one connection, opened
+ *   once: the wall check and the lock below both run on it, and if it
+ *   breaks or would have to be reopened between them the start is
+ *   refused as `connection_failed`. In a transaction, it takes an
+ *   exclusive transaction-level advisory lock on a 64-bit key from a
+ *   cryptographic random source, new for each start, and holds it
+ *   until `sql` has answered. Meanwhile a transaction on `sql` calls
+ *   `pg_try_advisory_xact_lock` with the same key. Only the answer
+ *   `false`, meaning the key is already held, is proof. `true`
+ *   refuses the start as `different_database`. An error, a lost
+ *   connection or no answer is never proof, and refuses it as
+ *   `pool_failed`, or `timed_out` when the 30 seconds run out.
+ *   `session_user` is read in those same two transactions and must be
+ *   the same in both, or the start is refused as `different_login`.
+ *   Names of databases and servers aren't compared, so a branch or a
+ *   replica with the same names is refused.
+ * - When none is named, the wall check runs on `sql` itself, so there
+ *   is no second connection to compare and no proof is made.
+ * - When a mutation takes `idempotencyKey`, the key table must be
+ *   there and usable by the login.
+ *
+ * It writes nothing to the database. The named connection is closed
+ * before the promise settles.
+ *
+ * @throws {ServiceDefinitionError} The definition, the handlers or
+ *   `schemas` have a problem that `ServiceCheck` lists.
+ * @throws {StartupCheckError} The check couldn't vouch for the
+ *   database, as `StartupCheckFailure` describes.
+ * @throws {TenantWallError} pg-tenant-guard's own error, unchanged:
+ *   the wall has a gap.
  */
 export async function createCommandRunner(options: CommandRunnerOptions): Promise<CommandRunner> {
-  const { handlers, sql, serviceName } = options;
-  const logger = options.logger ?? consoleLogger;
-  const problems: string[] = [];
+  const { sql, logFailure = logToConsole } = options;
+  const definition = copyDefinition(options);
+  const problems: Problems = [];
+  const { service: prepared, operationNames } = prepareService(definition, problems);
+  const handlers = operationNames ? readHandlers(options.handlers, operationNames, problems) : new Map<string, Handler>();
+  const schemas = readSchemas(options.schemas, problems);
+  if (!prepared || problems.length > 0) throw new ServiceDefinitionError(problems);
 
-  if (typeof serviceName !== 'string' || !/^[^\s:]+$/.test(serviceName)) {
-    problems.push('serviceName must be a non-empty name with no spaces or colons');
-  }
-  const prepared = prepareService(options.typeDefs);
-  problems.push(...prepared.problems);
-  const { schema, operations, roles, responseDocuments } = prepared;
-  if (!schema) throw new ServiceDefinitionError(problems);
+  await checkDatabase({ sql, connectionUrl: namedConnection(options), schemas, needsKeyTable: prepared.operations.some((op) => op.keyed) });
 
-  const given: Readonly<Record<string, unknown>> = handlers && typeof handlers === 'object' ? handlers : {};
-  const names = new Set(operations.map((op) => op.name));
-  const missing = operations.filter((op) => !Object.hasOwn(given, op.name)).map((op) => op.name);
-  const extra = Object.keys(given).filter((name) => !names.has(name));
-  if (missing.length) problems.push(`operations with no handler: ${missing.join(', ')}`);
-  if (extra.length) problems.push(`handlers with no operation in the schema: ${extra.join(', ')}`);
-  for (const [name, handler] of Object.entries(given)) {
-    if (names.has(name) && typeof handler !== 'function') problems.push(`the handler for ${name} is not a function`);
-  }
-  if (problems.length) throw new ServiceDefinitionError(problems);
+  // Described from a schema of its own, so nothing done to the one it shows changes the one that runs.
+  const service = descriptionOf(prepareService(definition, []).service!);
+  const { schema, checked: knownDocuments } = prepared;
+  const roleNames: ReadonlySet<string> = new Set(prepared.roles.map((role) => role.name));
+  const operations: ReadonlyMap<string, RunnableOperation> = new Map(
+    prepared.operations.map((op) => [op.name, { ...op, handler: handlers.get(op.name)!, reader: resultReader(schema, op.name, op.responseShape) }]),
+  );
 
-  await assertTenantWall(sql, options.wallCheck);
-  if (operations.some((op) => op.kind === 'mutation' && !op.idempotent)) {
-    const keyTable = await keyTableProblem(sql);
-    if (keyTable) throw new ServiceDefinitionError([keyTable]);
-  }
+  const internal = (operation: string | null, error: unknown): ExecuteResult => {
+    logSafely(logFailure, failureRecord(operation, error));
+    return refusal('internal', INTERNAL_MESSAGE);
+  };
 
-  const scopes: Record<OperationKind, string> = { query: `${serviceName}:read`, mutation: `${serviceName}:write` };
-
-  for (const op of operations) {
-    const handler = given[op.name] as Handler;
-    const root = op.kind === 'query' ? schema.getQueryType() : schema.getMutationType();
-    const resolve: GraphQLFieldResolver<unknown, Record<string, unknown>> = async (_source, rawArgs, context, info) => {
-      // Startup refuses every schema that could reach a root field any other
-      // way; this holds even if a schema slipped past that.
-      if (info?.operation?.operation !== op.kind || info.parentType !== root || info.path?.prev !== undefined) {
-        logger.error(`${op.name} was resolved outside its root`, {
-          operation: op.name,
-          documentOperation: info?.operation?.operation,
-          parentType: info?.parentType?.name,
-        });
-        throw internalError();
-      }
-      const caller = context?.[CALLER_KEY] as Caller | undefined;
-      const problem = callerProblem(caller);
-      if (problem || !caller) {
-        logger.error(`${op.name} was called without a usable caller: ${problem}`, { operation: op.name });
-        throw internalError();
-      }
-      if (!caller.scopes.includes(scopes[op.kind])) throw notAllowed(op.name);
-      // Any entry that isn't a declared role name (undeclared, malformed, not even a string) is dropped, never an error.
-      const callerRoles = [...new Set(caller.roles.filter((r): r is string => typeof r === 'string' && roles.has(r)))];
-      if (!callerRoles.some((r) => op.allow.includes(r))) throw notAllowed(op.name);
-
-      // The handler never sees the key.
-      const { [IDEMPOTENCY_KEY]: key, ...args } = decodeArguments(op.field.args, rawArgs);
-      if (key != null) checkKey(key);
-      const tenantId = decodeId(caller.tenantId)!;
-      const userId = decodeId(caller.userId)!;
-      try {
-        const scope = { tenantId, userId, roles: callerRoles, readOnly: op.kind === 'query' };
-        return await tenantTransaction(sql, scope, async (tx) => {
-          const run = async () => {
-            let result = await handler({ args, tx, caller: { userId, roles: callerRoles }, operation: { name: op.name, kind: op.kind } });
-            if (op.declaresErrors && result !== null && typeof result === 'object' && !Object.hasOwn(result, 'errors')) {
-              result = { ...result, errors: [] };
-            }
-            const output = prepareOutput(schema, op.field.type, result, op.name);
-            if (op.declaresErrors && ((output as { errors?: unknown[] }).errors?.length ?? 0) > 0) {
-              throw new DeclaredErrorRollback(output);
-            }
-            return output;
-          };
-          return typeof key === 'string' ? runOncePerKey(tx, { tenantId, userId, key, operation: op.name, args }, run) : run();
-        });
-      } catch (error) {
-        if (error instanceof DeclaredErrorRollback) return error.payload;
-        // The handler refused its arguments; its writes were rolled back with the transaction.
-        if (isBadInputRefusal(error)) throw error;
-        logger.error(`${op.name} failed`, { operation: op.name, kind: op.kind, error: errorDetails(error) });
-        throw internalError();
-      }
-    };
-    op.field.resolve = resolve as GraphQLFieldResolver<unknown, unknown>;
-  }
-
-  function contextFor(caller: Caller): Record<string, unknown> {
-    return { [CALLER_KEY]: caller };
-  }
+  /** Runs a document's selections over a value already worked out. None of the service's code runs here. */
+  const select = ({ document }: CheckedDocument, rootValue: Record<string, unknown>, variableValues: Record<string, unknown>): GraphQLResponse => {
+    const result = graphqlExecute({ schema, document, rootValue, variableValues }) as ExecutionResult;
+    if (result.errors?.length || !result.data) throw new Error('A checked document could not select from a checked result.', { cause: result.errors?.[0] });
+    // graphql-js gives objects with no prototype. This gives plain ones, holding nothing but JSON.
+    return { data: JSON.parse(JSON.stringify(result.data)) as Record<string, JsonValue> };
+  };
 
   /**
-   * Gives every error one of the table's codes. Errors raised before execution
-   * (parse, validation, variables) and graphql-js's own errors during it
-   * (argument values) are bad input; anything that isn't a GraphQLError, or
-   * carries a code outside the table, is masked and logged.
+   * Steps 1 to 4. Nothing here waits, so all of it is done, and everything
+   * given is copied, before `execute` returns. `found` is told the operation
+   * once it is known.
    */
-  function finish(result: ExecutionResult): ExecutionResult {
-    if (!result.errors?.length) return result;
-    const errors = result.errors.map((error) => {
-      const original = error.originalError;
-      const code = error.extensions?.['code'];
-      const foreign = (original && !(original instanceof GraphQLError)) || (code !== undefined && !KNOWN_GRAPHQL_CODES.has(code));
-      if (foreign) {
-        logger.error('Unexpected failure while executing', { error: errorDetails(original ?? error), path: error.path });
-        return outcomeError('internal', MASKED_MESSAGE, { path: error.path });
-      }
-      if (code === undefined) {
-        return outcomeError('badInput', error.message, { nodes: error.nodes, path: error.path });
-      }
-      return error;
-    });
-    return { ...result, errors };
-  }
+  function admit(request: ExecuteRequest, caller: CheckedCaller, found: (operation: string) => void): ExecuteResult | AdmittedCall {
+    // Step 1.
+    const text: unknown = request.document;
+    const checked = knownDocuments.get(text as string) ?? checkDocument(schema, text);
+    if ('errors' in checked) return refusal('badInput', checked.errors);
+    const { definition: document, field, selections } = checked;
+    const operationName: unknown = request.operationName;
+    if (operationName !== null && operationName !== undefined && operationName !== document.name?.value) {
+      return refusal('badInput', "operationName does not name the document's operation.");
+    }
 
-  /**
-   * Why a parsed document is refused whoever sent it: it doesn't validate,
-   * doesn't run exactly one operation, reads past a link, or nests too deeply
-   * to be read. Empty when it may run. Throws what graphql-js throws for
-   * something that isn't a document.
-   */
-  function refusals(document: DocumentNode): readonly GraphQLError[] {
+    // Steps 2 and 3, which introspection skips.
+    const operation = operations.get(field.name.value);
+    if (operation) {
+      const { name, scope, roles } = operation;
+      found(name);
+      if (!caller.scopes.includes(scope)) {
+        const message = `Not allowed to call ${name}: it needs the scope ${scope}.`;
+        return { outcome: 'missingScope', scope, message, response: refusedResponse('missingScope', [new GraphQLError(message)]) };
+      }
+      if (!roles.some((role) => caller.roles.includes(role))) return refusal('notAllowed', `Not allowed to call ${name}.`);
+    } else if (!field.name.value.startsWith('__')) {
+      throw new Error('A checked document selects an operation the service does not have.');
+    }
+
+    // Step 4.
+    let values: { [name: string]: unknown };
+    let args: Record<string, unknown> | undefined;
+    let keyed: KeyedCall | undefined;
     try {
-      const invalid = validate(schema!, document);
-      if (invalid.length) return invalid;
-      const problem = oneOperationProblem(document) ?? linkProblem(schema!, document);
-      return problem ? [badInput(problem)] : [];
+      const given: unknown = request.variables ?? {};
+      if (typeof given !== 'object' || Array.isArray(given)) return refusal('badInput', 'The variables must be an object.');
+      const definitions = document.variableDefinitions ?? [];
+      const coerced = getVariableValues(schema, definitions, given as Record<string, unknown>, { maxErrors: 10 });
+      if (coerced.errors) return refusal('badInput', coerced.errors);
+      values = coerced.coerced;
+      for (const { variable, type } of definitions) {
+        const name = variable.name.value;
+        if (Object.hasOwn(values, name)) decodeInput(typeFromAST(schema, type) as GraphQLInputType, values[name], `$${name}`);
+      }
+      // Nothing is run for an operation the document itself skips.
+      const included = selections.every(
+        (node) => getDirectiveValues(GraphQLSkipDirective, node, values)?.['if'] !== true && getDirectiveValues(GraphQLIncludeDirective, node, values)?.['if'] !== false,
+      );
+      if (operation && included) {
+        const { [IDEMPOTENCY_KEY]: key, ...rest } = decodeArguments(operation.field.args, getArgumentValues(operation.field, field, values));
+        args = rest;
+        if (typeof key === 'string') {
+          const problem = keyProblem(key);
+          if (problem) return refusal('badInput', problem);
+          keyed = keyedCall(caller.tenantId, caller.userId, key, operation.name, args);
+        }
+      }
     } catch (error) {
-      if (error instanceof RangeError) return [badInput(DOCUMENT_TOO_DEEP)];
+      if (error instanceof BadInputError) return refusal('badInput', error.message);
+      if (error instanceof GraphQLError) return refusal('badInput', [error]);
+      if (error instanceof RangeError) return refusal('badInput', 'The variables are nested too deeply.');
       throw error;
     }
+    if (!operation || !args) return { outcome: 'ok', result: null, response: select(checked, {}, values) };
+    const respond = (result: JsonValue) => select(checked, { [operation.name]: withLinkObjects(operation.responseShape, result) }, values);
+    return { operation, caller, args, keyed, respond };
   }
 
-  function documentProblems(document: string | DocumentNode): string[] {
-    let parsed: DocumentNode;
+  async function run({ operation, caller: { userId, tenantId, roles }, args, keyed, respond }: AdmittedCall): Promise<ExecuteResult> {
+    const scope = { tenantId, userId, roles, readOnly: operation.kind === 'query', schemas };
     try {
-      parsed = typeof document === 'string' ? parse(document, { maxTokens: MAX_DOCUMENT_TOKENS }) : document;
-    } catch (error) {
-      return [`it doesn't parse: ${error instanceof RangeError ? DOCUMENT_TOO_DEEP : error instanceof Error ? error.message : String(error)}`];
-    }
-    try {
-      return refusals(parsed).map((e) => e.message);
-    } catch {
-      return ['it is not a GraphQL document'];
-    }
-  }
+      return await tenantTransaction(sql, scope, async (tx): Promise<ExecuteResult> => {
+        await tx.unsafe(`SAVEPOINT ${SAVEPOINT}`);
+        const earlier = keyed && (await claimKey(tx, keyed));
+        if (earlier) {
+          if (earlier.hash !== keyed.hash) {
+            throw new RolledBack(refusal('badInput', `That ${IDEMPOTENCY_KEY} was already used for a different call: another operation or other arguments.`));
+          }
+          const result = operation.reader.fromMemory(JSON.parse(earlier.result));
+          return { outcome: 'ok', result, response: respond(result) };
+        }
 
-  async function execute(request: ExecuteRequest): Promise<ExecutionResult> {
-    let document: DocumentNode;
-    try {
-      document = typeof request.document === 'string' ? parse(request.document, { maxTokens: MAX_DOCUMENT_TOKENS }) : request.document;
-    } catch (error) {
-      const message = error instanceof GraphQLError ? error.message : error instanceof RangeError ? DOCUMENT_TOO_DEEP : 'The document could not be parsed.';
-      return { errors: [badInput(message)] };
-    }
-    try {
-      // Before anything runs: no handler is called and no transaction opens.
-      const refused = refusals(document);
-      if (refused.length) return finish({ errors: refused });
-      const result = await graphqlExecute({
-        schema: schema!,
-        document,
-        variableValues: request.variables ?? undefined,
-        operationName: request.operationName ?? undefined,
-        contextValue: contextFor(request.caller),
+        let value: unknown;
+        try {
+          value = await operation.handler({ args, tx, caller: { userId, tenantId, roles: [...roles] } });
+        } catch (error) {
+          if (!(error instanceof BadInputError)) throw error;
+          const refused = refusal('badInput', String(error.message));
+          await undoIfStillOpen(tx);
+          throw new RolledBack(refused);
+        }
+
+        if (operation.nullIsNotFound && (value === null || value === undefined)) {
+          const errors = [{ __typename: NOT_FOUND_TYPENAME, message: NOT_FOUND_MESSAGE }] as const;
+          const nothing: ExecuteResult = { outcome: 'notFound', result: null, errors, response: respond(null) };
+          await undoIfStillOpen(tx);
+          // This resolves, where the other refusals reject, so that tenantTransaction
+          // makes its closing checks: a null after a failed query is a failure. What
+          // it then commits is empty, since everything was undone above.
+          return nothing;
+        }
+
+        const result = operation.reader.fromHandler(value);
+        const [first, ...rest] = declaredErrorsIn(operation.responseShape, result);
+        if (first) {
+          const errors: [DeclaredErrorValue, ...DeclaredErrorValue[]] = [first, ...rest];
+          const outcome = first.__typename === NOT_FOUND_TYPENAME ? 'notFound' : 'declaredError';
+          const refused: ExecuteResult = { outcome, result, errors, response: respond(result) };
+          await undoIfStillOpen(tx);
+          throw new RolledBack(refused);
+        }
+        const answer: ExecuteResult = { outcome: 'ok', result, response: respond(result) };
+        if (keyed) await rememberResult(tx, keyed, result);
+        return answer;
       });
-      return finish(result);
     } catch (error) {
-      // graphql-js throws, rather than reporting, only when it's called wrongly, such as with something that isn't a document.
-      logger.error('execute was called with arguments graphql-js refused', { error: errorDetails(error) });
-      return { errors: [internalError()] };
+      return error instanceof RolledBack ? error.result : internal(operation.name, error);
     }
   }
 
-  return {
-    schema,
-    operations: operationInfo(schema, operations, responseDocuments),
-    contextFor,
-    execute,
-    documentProblems,
-  };
+  return Object.freeze({
+    service,
+    execute(request: ExecuteRequest): Promise<ExecuteResult> {
+      let name: string | null = null;
+      try {
+        const caller = checkCaller(request, roleNames);
+        const call = admit(request, caller, (operation) => (name = operation));
+        return 'outcome' in call ? Promise.resolve(call) : run(call);
+      } catch (error) {
+        return Promise.resolve(internal(name, error));
+      }
+    },
+  });
 }

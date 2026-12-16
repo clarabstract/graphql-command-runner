@@ -1,15 +1,15 @@
 // The one definition of where a link is. Each walk down from an operation's
-// result starts at `resultPosition` and steps through `positionOf`: the
-// generated response document (response-documents.ts), the check of a
-// handler's result (values.ts), the check of a caller's document
-// (link-selections.ts) and the shape the other surfaces send and describe
-// (response-shape.ts).
+// result starts at `resultPosition` and steps through `positionOf`: the shape
+// of an operation's result and its generated document (response-shape.ts) and
+// the check of a caller's document (link-selections.ts).
 import {
-  getDirectiveValues,
   getNamedType,
   getNullableType,
   isAbstractType,
+  isListType,
+  isNonNullType,
   isObjectType,
+  isUnionType,
   type GraphQLField,
   type GraphQLInterfaceType,
   type GraphQLNamedType,
@@ -17,20 +17,37 @@ import {
   type GraphQLOutputType,
   type GraphQLSchema,
 } from 'graphql';
-import { declaredErrorsField } from './schema.ts';
+import { specPathOf } from './service-schema.ts';
 
 /** A type exposes an entity when it carries `@spec(path: "entities.<entity>")`, as the operation spec format says. */
-const ENTITY_PATH = /^entities\.[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const ENTITY_PATH = /^entities\.([a-z0-9]+(?:-[a-z0-9]+)*)$/;
+
+const entityNames = new WeakMap<GraphQLObjectType, string | null>();
+
+/** The name of the entity `type` exposes, or undefined when it isn't an entity. */
+export function entityOf(schema: GraphQLSchema, type: GraphQLObjectType): string | undefined {
+  let name = entityNames.get(type);
+  if (name === undefined) {
+    name = ENTITY_PATH.exec(specPathOf(schema, type) ?? '')?.[1] ?? null;
+    entityNames.set(type, name);
+  }
+  return name ?? undefined;
+}
 
 export function isEntityType(schema: GraphQLSchema, type: GraphQLObjectType): boolean {
-  const spec = schema.getDirective('spec');
-  if (!spec || !type.astNode) return false;
-  try {
-    const values = getDirectiveValues(spec, type.astNode) as { path?: unknown } | undefined;
-    return typeof values?.path === 'string' && ENTITY_PATH.test(values.path);
-  } catch {
-    return false;
-  }
+  return entityOf(schema, type) !== undefined;
+}
+
+/**
+ * The `errors` field of a payload, when it declares errors: it is
+ * `errors: [U!]!`, where `U` is a union whose members all implement `Error`.
+ */
+function declaredErrorsField(type: GraphQLObjectType, schema: GraphQLSchema): GraphQLField<unknown, unknown> | undefined {
+  const errors = type.getFields()['errors'];
+  if (!errors || !isNonNullType(errors.type) || !isListType(errors.type.ofType) || !isNonNullType(errors.type.ofType.ofType)) return undefined;
+  const member = errors.type.ofType.ofType.ofType;
+  const error = schema.getType('Error');
+  return isUnionType(member) && member.getTypes().every((t) => t.getInterfaces().some((i) => i === error)) ? errors : undefined;
 }
 
 /** Whether a value of `type` is, or may be, an entity: an entity type, or an interface or union with one among its possible types. */

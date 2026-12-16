@@ -1,0 +1,25 @@
+format: https://github.com/clarabstract/spec-component/blob/v0.3/references/entity-spec-format.md
+entity: note
+description: >
+  A short text kept by one household. It exists to exercise the
+  runner.
+identity:
+  same-when: >
+    Two notes are the same when they have the same
+    {properties.body}.
+  referred-to-as: >
+    By its text: "Buy milk".
+properties:
+  body:
+    type: long-text
+    required: true
+    sensitivity: personal
+    sensitivity-category: contact
+  colour:
+    type: one-of
+    values: [red, blue]
+    required: true
+  author-id:
+    meaning: the user who wrote it
+    type: short-text
+    set-by: system

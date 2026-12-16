@@ -24,7 +24,7 @@ type Note @spec(path: "entities.note") {
   authorId: ID!
 }
 
-type TransactionSettings {
+type TransactionSettings @spec(path: "value-types.transaction-settings") {
   tenantId: String!
   userId: String!
   roles: String!

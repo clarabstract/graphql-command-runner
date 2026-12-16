@@ -1,0 +1,21 @@
+format: https://github.com/clarabstract/spec-component/blob/v0.3/references/entity-spec-format.md
+entity: item
+description: >
+  A named movie, show season or game someone wants.
+identity:
+  same-when: >
+    Two items are the same when they have exactly the same
+    {properties.title}.
+  referred-to-as: >
+    By title: "Alien (1979)".
+properties:
+  title:
+    type: short-text
+    required: true
+    changeable: false
+  kind:
+    type: one-of
+    values: [movie, show, game]
+    required: true
+  status:
+    type: lifecycles.status

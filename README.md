@@ -7,307 +7,503 @@
 > unit tests and tests against a real PostgreSQL 18, but treat it as
 > unaudited. Details in [AI-DECLARATION.md](AI-DECLARATION.md).
 
-The core of the framework runtime. It loads a service's GraphQL schema with
-the framework's declarations, matches one handler to each query and
-mutation, and runs each operation in one tenant-scoped Postgres transaction
-(through [pg-tenant-guard](../pg-tenant-guard)), read-only for a query. It
-speaks no protocol and reads no HTTP: every surface calls its one `execute`,
-and it hands the surfaces what they need as plain data: each operation's
-description, roles, effect and generated response document, and the table
-of each outcome's code on each surface.
+You give it a service's GraphQL schema, entity specs and one handler per
+query or mutation. It checks them, checks your database, and gives you a
+runner with one method, `execute`. `execute` takes a GraphQL document and a
+caller, checks scope, roles and arguments, runs the handler in one
+tenant-scoped Postgres transaction (through pg-tenant-guard), and returns how
+the call ended. The transaction commits only when the call succeeded.
 
-## Usage
+The runner speaks no protocol and reads no HTTP. Whatever sits in front of it
+(GraphQL, REST, MCP, ...) authenticates the request, builds a `Caller`, calls
+`execute` and sends back the result.
+
+The schema follows the
+[operation spec format](https://github.com/clarabstract/spec-component/blob/v0.3/references/operation-spec-format.md).
+The runner adds the
+[framework declarations](https://github.com/clarabstract/spec-component/blob/v0.3/references/framework-declarations.graphql)
+(`@allow`, `@effect`, `@spec`, `Error`, `NotFound`), so your schema text must
+not repeat them. Entity specs follow the
+[entity spec format](https://github.com/clarabstract/spec-component/blob/v0.3/references/entity-spec-format.md).
+
+Types and rules are documented in the package's `.d.ts` files (start at
+`dist/index.d.ts`). This README is the short version. Where the two differ,
+the type documentation wins.
+
+## Example
+
+A service that keeps notes. `schema.graphql`:
+
+```graphql
+"""A service that keeps short notes for a household."""
+schema {
+  query: Query
+  mutation: Mutation
+}
+
+enum Role {
+  MEMBER
+  ADMIN
+}
+
+type Note @spec(path: "entities.note") {
+  id: ID!
+  body: String!
+  authorId: ID!
+}
+
+type Query {
+  """Every note in the caller's tenant."""
+  notes: [Note!]! @allow(roles: [MEMBER, ADMIN])
+
+  """One note, or null when no note in the caller's tenant has that ID."""
+  note(id: ID!): Note @allow(roles: [MEMBER, ADMIN])
+}
+
+type Mutation {
+  """Adds a note. Refused if the tenant already has a note with that body."""
+  addNote(body: String!): AddNotePayload!
+    @effect(kind: WRITE)
+    @allow(roles: [MEMBER])
+}
+
+type AddNotePayload {
+  note: Note
+  errors: [AddNoteError!]!
+}
+
+union AddNoteError = BodyTaken
+
+"""The tenant already has a note with exactly this body."""
+type BodyTaken implements Error {
+  message: String!
+  note: Note!
+}
+```
+
+`entities/note.yaml`:
+
+```yaml
+format: https://github.com/clarabstract/spec-component/blob/v0.3/references/entity-spec-format.md
+entity: note
+description: A short text kept by one household.
+identity:
+  same-when: Two notes are the same when they have the same {properties.body}.
+  referred-to-as: By its text, such as "Buy milk".
+properties:
+  body:
+    type: long-text
+    required: true
+    sensitivity: personal
+    sensitivity-category: contact
+  author-id:
+    meaning: the user who wrote it
+    type: short-text
+    set-by: system
+```
+
+Migration, run once as the role that owns the tables. The table's policies
+take the tenant from `app.tenant_id`, which the runner sets for each
+transaction. The login must be able to use the idempotency table, so the
+migration grants it.
+
+The service's login must not own the tables, and must not be able to create
+temporary tables, which Postgres lets every login do by default. The database's
+owner or a superuser takes that back once, or the startup check refuses:
+`REVOKE TEMPORARY ON DATABASE <database> FROM PUBLIC`.
 
 ```ts
-import { createCommandRunner, loadTypeDefs, declaredError, badInput, newId } from 'graphql-command-runner';
+import { readFileSync } from 'node:fs';
+import postgres from 'postgres';
+import {
+  BadInputError,
+  IDEMPOTENCY_KEY_TABLE_SQL,
+  createCommandRunner,
+  newId,
+  type ExecuteResult,
+  type Handler,
+} from 'graphql-command-runner';
+
+const login = 'notes_service';
+
+const migration = `
+SET search_path = public;
+
+CREATE TABLE note (
+  tenant_id uuid NOT NULL DEFAULT current_setting('app.tenant_id')::uuid,
+  id uuid NOT NULL,
+  body text NOT NULL,
+  author_id uuid NOT NULL DEFAULT current_setting('app.user_id')::uuid,
+  PRIMARY KEY (tenant_id, id),
+  CONSTRAINT note_body_key UNIQUE (tenant_id, body)
+);
+ALTER TABLE note ENABLE ROW LEVEL SECURITY;
+ALTER TABLE note FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_wall ON note AS RESTRICTIVE
+  USING (tenant_id = current_setting('app.tenant_id')::uuid);
+CREATE POLICY anyone_inside ON note USING (true);
+GRANT SELECT, INSERT ON note TO ${login};
+
+${IDEMPOTENCY_KEY_TABLE_SQL}
+GRANT SELECT, INSERT, UPDATE ON idempotency_key TO ${login};
+`;
+
+const owner = postgres(process.env.OWNER_DATABASE_URL!, { max: 1 });
+await owner.unsafe(migration);
+await owner.end();
+```
+
+Handlers, one per operation, and the runner:
+
+```ts
+interface NoteRow {
+  id: string;
+  body: string;
+  author_id: string;
+}
+
+const toNote = (row: NoteRow) => ({ id: row.id, body: row.body, authorId: row.author_id });
+
+const handlers: Record<string, Handler> = {
+  async notes({ tx }) {
+    const rows = await tx<NoteRow[]>`select id, body, author_id from note order by id`;
+    return rows.map(toNote);
+  },
+
+  async note({ tx, args }) {
+    const [row] = await tx<NoteRow[]>`select id, body, author_id from note where id = ${args.id}`;
+    return row ? toNote(row) : null; // null means notFound
+  },
+
+  async addNote({ tx, args }) {
+    if (args.body.trim() === '') throw new BadInputError('A note must not be blank.');
+    const [row] = await tx<NoteRow[]>`
+      insert into note (id, body) values (${newId()}, ${args.body})
+      on conflict do nothing
+      returning id, body, author_id`;
+    if (row) return { note: toNote(row) };
+    const [existing] = await tx<NoteRow[]>`select id, body, author_id from note where body = ${args.body}`;
+    return {
+      note: null,
+      errors: [{ __typename: 'BodyTaken', message: 'A note with that body exists.', note: toNote(existing!) }],
+    };
+  },
+};
+
+const sql = postgres(process.env.SERVICE_DATABASE_URL!); // logged in as notes_service
 
 const runner = await createCommandRunner({
-  typeDefs: await loadTypeDefs(['spec/schema.graphql', 'spec/framework.graphql']),
-  serviceName: 'media-wishlist', // scopes: media-wishlist:read, media-wishlist:write
-  sql, // postgres.js, logged in as a role that owns no tables
-  handlers: {
-    async addItem({ args, tx }) {
-      if (args.title.trim() === '') throw badInput('A title must not be blank.');
-      const [row] = await tx`insert into item (id, title, kind)
-        values (${newId()}, ${args.title}, ${args.kind.toLowerCase()})
-        on conflict do nothing returning id, title, kind, status`;
-      if (row) return { item: toItem(row) };
-      const [existing] = await tx`select id, title, kind, status from item where title = ${args.title}`;
-      return { item: null, errors: [declaredError('TitleTaken', { message: '…', item: toItem(existing) })] };
-    },
-    // …exactly one entry per operation
+  name: 'notes',
+  schema: readFileSync('schema.graphql', 'utf8'),
+  entitySpecs: [readFileSync('entities/note.yaml', 'utf8')],
+  handlers,
+  sql,
+  // Needed when `sql` goes through a pooler. See "Startup check".
+  wallCheck: { connectionUrl: process.env.SERVICE_DIRECT_DATABASE_URL },
+});
+```
+
+Running a document and using the result:
+
+```ts
+const addNote = runner.service.operations.find((operation) => operation.name === 'addNote')!;
+
+const executed: ExecuteResult = await runner.execute({
+  document: addNote.responseDocument,
+  variables: { body: 'Buy milk', idempotencyKey: 'retry-safe-1' },
+  caller: {
+    userId: '01k2p6x0m8f3yq4n7r5v9c1d2e', // wire-form IDs, from your token check
+    tenantId: '01k2p6x0m8f3yq4n7r5v9c1d2f',
+    roles: ['MEMBER'],
+    scopes: ['notes:write'],
   },
 });
 
-const result = await runner.execute({ document, variables, operationName, caller });
+switch (executed.outcome) {
+  case 'ok':
+    console.log(executed.result); // { note: { id, body, authorId }, errors: [] }
+    break;
+  case 'notFound':
+  case 'declaredError':
+    console.log(executed.errors[0].__typename, executed.errors[0].message);
+    break;
+  case 'missingScope':
+    console.log(executed.scope, executed.message);
+    break;
+  default:
+    console.log(executed.outcome, executed.message); // badInput, notAllowed, internal
+}
 ```
 
-`caller` is what `authenticate` returns: `{ userId, tenantId, roles, scopes }`,
-with IDs in wire form. `document` is text or an already parsed
-`DocumentNode`; either way it is validated against `runner.schema`.
+`execute` never rejects. A surface that serves GraphQL sends
+`executed.response`. Every other surface sends `result`, `errors` or
+`message` with the code from `OUTCOME_CODES` (below).
 
-## Exports
+## What a handler gets, returns and throws
 
-| Name | What it is |
-| --- | --- |
-| `createCommandRunner(options)` | Resolves to `{ schema, operations, contextFor, execute, documentProblems }`, or rejects with `ServiceDefinitionError` / `TenantWallError`. Options: `typeDefs`, `handlers`, `sql`, `serviceName`, and optionally `logger` and `wallCheck` (`{ schemas? }`) |
-| `describeService(typeDefs)` | `{ schema, operations }` as `createCommandRunner` would serve them (framework scalars applied, `idempotencyKey` added, no resolvers), with no database or handlers: for build tools such as a contract generator. Throws `ServiceDefinitionError` naming every problem in the schema itself |
-| `execute({ document, variables?, operationName?, caller })` | The one in-process path. Resolves to a GraphQL `ExecutionResult`; never rejects |
-| `documentProblems(document)` | Why `execute` would refuse a document whoever sent it (doesn't parse or holds more than `MAX_DOCUMENT_TOKENS` tokens, doesn't validate, not exactly one operation, more of a linked entity selected than its ID, nested too deeply to read), one line each; empty if none. For a surface to check every document registered with it at startup |
-| `operations` | Frozen plain data, one entry per operation: `name`, `kind` (`'query' \| 'mutation'`), `description`, `allow`, `effect` (`'WRITE' \| 'DESTRUCTIVE' \| null`), `idempotent`, `responseDocument`, `nullIsNotFound` (the result is a nullable entity, so null means nothing was found in the tenant) |
-| `OUTCOME_CODES`, `outcomeCode(outcome, surface)` | The framework's code table, below |
-| `NOT_FOUND_TYPENAME`, `NOT_FOUND_MESSAGE` | `'NotFound'`, and `'Nothing was found in this tenant.'`: the error every surface but GraphQL answers for a null entity result |
-| `outcomeOf(result, operation)`, `outcomeOfError(error)`, `outcomeOfDeclaredError(error)` | Which outcome a result, an error or a declared error is |
-| `declaredError(typename, fields)` | Builds an entry for a payload's `errors` list |
-| `badInput(message)` | An error a handler throws to refuse its arguments as bad input: rolled back, sent with `message` and the bad-input code |
-| `decodeId`, `encodeId`, `isWireId`, `newId`, `newWireId` | IDs: UUIDv7 inside, 26 lowercase Crockford base32 characters on the wire |
-| `parseDateText`, `parseDateTimeText`, `parseDecimalText` | The wire forms of the framework scalars, for surfaces that need them |
-| `RESERVED_ARGUMENT_NAMES` | `idempotencyKey`, `tenant` |
-| `MAX_DOCUMENT_TOKENS`, `DOCUMENT_TOO_DEEP` | 10,000: the most tokens a document given as text may hold; and the message for a document nested too deeply to read. For a server that parses or validates documents itself before calling `execute`: see "Document size" |
-| `isEntityType(schema, type)` | Whether an object type is an entity (`@spec(path: "entities.<entity>")`): the rule by which the generated response sends a link inside an entity as its ID |
-| `responseShape(schema, responseDocument)`, `withLinksAsIds(shape, value)` | The shape of an operation's generated response, and a value `execute` returned for it with each link turned from `{ id }` into the linked entity's bare ID: the plain result every surface but GraphQL sends |
-| `Logger`, `consoleLogger`, `neverThrowingLogger(logger)`, `errorDetails(error)` | The logger shape the runner, surfaces and host write to; the console one used by default; one whose failures are dropped instead of thrown; and what to log about something thrown (name, message, stack, postgres.js fields, cause) |
-| `IDEMPOTENCY_KEY_TABLE_SQL` | The key table, for the service's migration: see "Idempotency keys" |
-| `CALLER_KEY`, `contextFor(caller)` | The GraphQL context that carries the caller, for a server that calls graphql-js on `schema` itself |
-| `MASKED_MESSAGE` | `Unexpected error.` |
+A handler is called with `{ args, tx, caller }`.
 
-## Outcomes and their codes
+- `args`: the operation's arguments, without `idempotencyKey`. An `ID` is a
+  lower-case UUID, a `Date` is `YYYY-MM-DD`, a `DateTime` is RFC 3339 in UTC,
+  a `Decimal` is a plain decimal string. An argument the caller left out and
+  that has no default is absent.
+- `tx`: the transaction, from pg-tenant-guard, confined to the caller's
+  tenant and read-only for a query. Do all SQL through it. Never end it
+  (no SQL `COMMIT` or `ROLLBACK`, no `tx.rollback()`): the call is then
+  `internal`, and what it wrote may remain. To carry on after a failed query,
+  run that query in `tx.savepoint()`.
+- `caller`: `{ userId, tenantId, roles }`, a copy for this call. IDs are
+  UUIDs. `roles` holds only roles the schema's `Role` enum declares.
 
-| Outcome | graphql | connect | rest | jsonrpc | mcp |
+It returns, or resolves to, the operation's value as the schema describes it.
+An `ID` may be a UUID in any case. A `Date` may be a string or a JS `Date` at
+midnight UTC. A `DateTime` may be an RFC 3339 string or a JS `Date`. A
+`Decimal` is a string or a `bigint`, never a `number`. A link (an entity held
+by a field of another entity) is the linked entity's ID or an object with its
+`id`; the rest of that object is dropped. Nullable fields may be left out.
+Keys the schema doesn't declare are dropped. Declared errors go in the
+payload's `errors` list as objects with `__typename`, `message` and the type's
+other fields. Leave `errors` out when there are none.
+
+A query that returns one nullable entity returns `null` for "nothing found".
+That ends as `notFound`.
+
+It throws `BadInputError(message)` to refuse its arguments. The caller sees
+`message` as written, so never pass on a database error's message. Anything
+else it throws, or a value that doesn't fit the schema, is `internal`.
+
+Everything the handler wrote is rolled back for every outcome except `ok`.
+
+Add the tenant to inserts through a column default, as the migration above
+does, or by `caller.tenantId`.
+
+## Outcomes
+
+`execute` resolves to an `ExecuteResult` with one of these outcomes.
+`OUTCOME_CODES[outcome][surface]` is the framework's table of codes; `null`
+means no code on that surface.
+
+| Outcome | graphql | rest | jsonrpc | connect | mcp |
 | --- | --- | --- | --- | --- | --- |
-| `notFound` | `NOT_FOUND` | `not_found` | 404 | -32004 | `isError` |
-| `declaredError` | `FAILED_PRECONDITION` | `failed_precondition` | 409 | -32009 | `isError` |
-| `badInput` | `BAD_USER_INPUT` | `invalid_argument` | 400 | -32602 | `isError` |
-| `unauthenticated` | `UNAUTHENTICATED` | `unauthenticated` | 401 | 401 | 401 |
-| `notAllowed` | `PERMISSION_DENIED` | `permission_denied` | 403 | -32003 | `isError` |
-| `internal` | `INTERNAL_SERVER_ERROR` | `internal` | 500 | -32603 | `isError` |
+| `ok` | none | 200 | none | none | none |
+| `notFound` | none | 404 | -32004 | `not_found` | `isError` |
+| `declaredError` | none | 409 | -32009 | `failed_precondition` | `isError` |
+| `badInput` | `BAD_USER_INPUT` | 400 | -32602 | `invalid_argument` | `isError` |
+| `unauthenticated` | `UNAUTHENTICATED` | 401 | 401 | `unauthenticated` | 401 |
+| `missingScope` | `FORBIDDEN` | 403 | -32003 | `permission_denied` | 403 |
+| `notAllowed` | `FORBIDDEN` | 403 | -32003 | `permission_denied` | `isError` |
+| `internal` | `INTERNAL_SERVER_ERROR` | 500 | -32603 | `internal` | `isError` |
 
-On GraphQL, declared errors (`NotFound` and the rest) stay in the
-payload's `errors` list with their `__typename` and fields; their GraphQL
-codes are only for use outside a payload. The runner itself raises only
-`notAllowed`, `badInput` and `internal` (a handler raises `badInput` with
-`badInput(message)`, and `internal` by throwing anything else);
-`unauthenticated` belongs to the surfaces' token check.
+- `ok`: it ran and returned no declared error.
+- `notFound`: the payload's first declared error is `NotFound`, or the
+  operation returns one nullable entity and the handler gave null.
+- `declaredError`: the first declared error is any other.
+- `badInput`: the document or an argument was refused, or a handler threw
+  `BadInputError`.
+- `unauthenticated`: only a surface's token check gives this. `execute` never
+  does.
+- `missingScope`: the caller lacks the operation's scope.
+- `notAllowed`: the caller holds none of the roles the operation allows.
+- `internal`: anything else. The message is always `Unexpected error.`
 
-**Telling outcomes apart:** every error in a result from `execute` carries
-one of the table's GraphQL codes in `extensions.code`, and nothing else
-does, so `outcomeOfError` reads it back. For a result of an operation's
-generated response document, `outcomeOf(result, operation)` (an entry of
-`operations`) gives the outcome, or `undefined` for success: an error
-outside the payload wins; a null result is `notFound` when the operation's
-result is a nullable entity (a query for one record that found nothing in
-the tenant) and a success carrying null otherwise; else the first entry of the payload's `errors` list is
-`notFound` when its `__typename` is `NotFound` and `declaredError`
-otherwise. No message text is read.
+A negative `jsonrpc` number is a JSON-RPC error code. A positive one is an
+HTTP status for a request refused whole. For `mcp`, `isError` is a tool
+result with `isError: true`, and a number is an HTTP status. The `.d.ts`
+documentation of `OUTCOME_CODES` has the rest of the MCP rules.
 
-## What it does
+Scopes are `<name>:read` for every query and `<name>:write` for every
+mutation (here `notes:read` and `notes:write`). Neither implies the other.
+`runner.service.scopes` has them.
 
-- **Refuses to start** (`ServiceDefinitionError`, every problem listed at
-  once) when operations and handlers don't match one to one (each mismatch
-  named), a handler isn't a function, an operation has no `@allow` or
-  allows no roles, `@allow` names an undeclared role, a mutation has no
-  `@effect` or a query has one, an operation has an argument named
-  `idempotencyKey` or `tenant`, a generated response would hold a shape not
-  every surface can carry (a union or interface other than the payload's
-  declared errors, a list of lists, a list whose items may be null, a type
-  inside itself, or the query or mutation type, naming the operation and the field path), a linked entity has no non-null `id: ID!`, a root type
-  (`Query`, `Mutation`, `Subscription`) appears anywhere but the root (as a
-  field's type, a union member, or through an interface it implements), a default value of a
-  `Date`, `DateTime`, `Decimal` or `ID` isn't valid (an `ID` default must be 26
-  Crockford base32 characters; the problem names the operation and argument), a non-null field below
-  the root takes arguments, or the schema has subscriptions. Then it runs
-  pg-tenant-guard's wall check and refuses on any gap (`TenantWallError`),
-  so the database must meet what that check asks, including PostgreSQL 15
-  or later (see pg-tenant-guard's README, which also says why a
-  transaction-mode connection pooler isn't supported). Last, if any
-  mutation takes an idempotency key, it refuses to start unless the login
-  can select, insert and update an `idempotency_key` table on its search path.
-- **One operation per document:** `execute` refuses, as `BAD_USER_INPUT`,
-  before any handler runs or any transaction opens, a document that doesn't
-  hold exactly one operation definition selecting exactly one root field.
-  Every root field counts as written: the same field under several aliases
-  or twice, fields inside inline fragments and fragments spread at the root
-  (each spread), `__typename` beside an operation, and a field marked
-  `@skip`. `documentProblems` applies the same rule, so a surface can refuse
-  to start on a registered document that breaks it.
-- **Document size:** a document given as text is parsed with a limit of
-  `MAX_DOCUMENT_TOKENS` (10,000) tokens, and one over it is
-  `BAD_USER_INPUT` (graphql-js's message, which names the limit). A real
-  document here runs one operation and is a few hundred tokens at most; the
-  limit bounds what a caller's text can make the runner parse and validate.
-  It doesn't bound nesting on its own (2,500 levels fit in it, and how deep
-  is too deep depends on the stack left), so a document whose parsing or
-  checking runs out of stack is also `BAD_USER_INPUT`, `The document is
-  nested too deeply.`, and logs nothing. A document given already parsed
-  has no token limit: whoever parsed it applies one.
-- **A link gives only the ID:** a link is an entity reached from inside
-  another entity (`Booking.room`, or a list of them), on GraphQL as on
-  every other surface. A field inside an entity whose type is an interface
-  or union that an entity belongs to is a link too. A declared error of the
-  operation's result is not inside that result, even when the result is an
-  entity itself. `execute` refuses, as `BAD_USER_INPUT` and before
-  any handler runs or any transaction opens, a document whose selection on
-  a link holds anything but `id` and `__typename`: another field or a
-  deeper link, written plainly, under an alias, or through an inline or
-  named fragment, and whether or not `@skip` would drop it. The message
-  names the link and the field. The entity an operation itself returns
-  (directly, or in its payload, page or declared error) is selectable in
-  full. `documentProblems` applies the same rule. Returning linked entities
-  on request (expansion) is not built.
-- **Handlers run only as root fields of their own kind:** resolvers are
-  attached to root fields only, and each one also checks that it sits
-  directly under its own root in a document of its own kind (a mutation
-  never runs in a query document), failing as a masked `internal` if not.
-- **Before a handler runs:** the caller needs `<service>:read` for a query
-  or `<service>:write` for any mutation, and one of the operation's
-  `@allow` roles. Every role name the schema's `Role` enum doesn't declare is
-  dropped, whatever it looks like (not a GraphQL name, empty, not even a
-  string), and never refuses the call; only the declared ones reach the
-  transaction and the handler, and the role check runs on what is left.
-  A refusal is `PERMISSION_DENIED`, and no transaction opens.
-- **One transaction per operation:** the tenant, user and declared roles
-  are set transaction-locally, so nothing carries over to the next
-  transaction on the connection. A query's transaction is read-only.
-  Handlers find tables through the login's own `search_path`.
-- **Results** are checked against the schema inside the transaction, so a
-  result that can't be sent rolls back instead of committing. Only the
-  schema's fields are kept, and of a linked entity only its ID (see "What a
-  handler returns for a link").
-- **Declared errors:** a payload whose `errors` list isn't empty is returned
-  as it is, and the operation's writes are rolled back.
-- **Bad input from a handler:** a handler that throws `badInput(message)`
-  refuses its arguments. Its writes are rolled back, and the caller gets
-  `message` with `BAD_USER_INPUT` (the `badInput` row of the table on
-  every other surface). Only an error made by `badInput` counts: another
-  error carrying the same code is an unexpected failure. `message` reaches
-  the caller as written, so don't pass a database error's message to
-  `badInput`: it can name tables, constraints and values.
-- **Anything else** a handler throws, or a result with no wire form, is
-  rolled back, logged with its cause (stack, SQL error code, constraint,
-  query) and returned as `Unexpected error.` with `INTERNAL_SERVER_ERROR`.
+### `result` and `response`
+
+`response` is for GraphQL. It holds what the document selected: `data` alone
+for `ok`, `notFound` and `declaredError`, and `errors` alone, each with
+`extensions.code`, for any other outcome.
+
+Everything else is for the other surfaces and doesn't depend on what the
+document selected.
+
+- `result` is the operation's value in wire form, with every field the
+  operation's `responseShape` lists. A link is a bare ID there. In `response`
+  it is whatever the document selected, which for a link is `{ id }` at most.
+- `errors` (on `notFound` and `declaredError`) is the payload's declared
+  errors, in order, each with `__typename`, `message` and its fields. The
+  same errors sit in the payload's `errors` inside `result`, and inside
+  `response.data`.
+- When a null entity is `notFound`, `result` is `null` and `errors` holds one
+  `NotFound` with a message. `response` just has the null.
+- `badInput`, `notAllowed` and `internal` have `message`. `missingScope` has
+  `message` and `scope`.
+
+Operations come with a ready document for the non-GraphQL surfaces:
+`OperationDescription.responseDocument` selects exactly what `result`
+describes, with one variable per argument (`idempotencyKey` included).
+
+## What is refused in a document
+
+`execute` refuses these as `badInput`, before any scope or role check and
+before any transaction opens:
+
+- A document over `DOCUMENT_LIMITS`: 10,000 tokens (comments not counted) or
+  nesting 16 levels deep. The full introspection query fits.
+- A document that doesn't parse or doesn't validate against the schema.
+- A document that doesn't hold exactly one operation definition selecting
+  exactly one root field. Root fields count as written: each alias, each
+  repeat, each field reached through a fragment, `__typename` beside another
+  field, whatever `@skip` and `@include` say.
+- A selection on a link that holds anything but `id` and `__typename`. A link
+  is an entity reached from inside another entity. The entity an operation
+  returns itself, directly or in its payload, page or declared error, is
+  selectable in full.
+- One field of one type selected under more than one response key, over the
+  whole document: `a: body b: body` is refused, and so is `body` in one
+  place and `b: body` in another. Using the same alias everywhere is fine.
+- An `operationName` that doesn't name the document's operation.
+- A malformed value written in the document, a variable's default included.
+
+Variable values are checked after the role check, with the same `badInput`
+outcome. The wire forms are in the `execute` documentation. IDs are 26
+Crockford base32 characters.
+
+A document whose one root field is `__schema`, `__type` or `__typename` is
+introspection. It skips the scope and role checks, opens no transaction and
+is `ok` for any caller. Its `result` is `null`.
 
 ## Idempotency keys
 
 Every mutation not declared `@effect(idempotent: true)` gets an optional
-`idempotencyKey: String` argument, added to the schema at startup, so it
-travels like any other argument on every surface (the generated response
-documents declare `$idempotencyKey`). Queries and idempotent mutations don't
-take one; sending one is bad input. A handler never sees the key.
+`idempotencyKey: String` argument, 1 to 255 characters. A handler never sees
+it. A call with a key claims it in an insert into the `idempotency_key` table,
+inside the operation's own transaction, and the result is written to that row
+before the transaction commits. So a call is remembered exactly when its
+writes are kept: a call that fails, refuses its input or returns a declared
+error leaves nothing, and its retry runs again. A repeat by the same user, in
+the same tenant, with the same key, operation and arguments, runs nothing
+and returns the remembered result. The same key with other arguments or on
+another operation is `badInput`. Two calls with the same key at once: one
+runs, the other waits for it and then repeats it, or runs itself if the first
+wasn't remembered. That wait relies on the `READ COMMITTED` isolation level,
+which is Postgres's default; don't change it for the service's login. The
+migration must create the table with `IDEMPOTENCY_KEY_TABLE_SQL`, in the
+first schema of its session's `search_path`, and that schema must be one of
+the runner's `schemas` option (default `['public']`). The SQL grants nothing,
+so grant `SELECT, INSERT, UPDATE` to the service's login, as the example
+does.
 
-- A keyed call is checked like any other (scope, roles, arguments) and runs
-  in its own transaction, which first claims the key with an insert into
-  `idempotency_key`. The result is written to that row before the
-  transaction commits, so it is kept exactly when the operation's writes
-  are: a call that throws, refuses its input or returns a declared error
-  leaves no row, and its retry runs again.
-- A repeat by the same user in the same tenant with the same key, on the
-  same operation with the same arguments, runs nothing and returns the
-  remembered result (any selection of it). The same key with other
-  arguments or on another operation is `BAD_USER_INPUT`. Arguments are
-  compared by a SHA-256 hash of the decoded arguments the handler would get
-  (IDs as UUIDs, scalars normalised).
-- Two calls with the same key at once: the second's insert waits on the
-  first's row, then finds its result once it commits, or runs itself if it
-  rolled back. This relies on the default `READ COMMITTED` isolation:
-  under a login whose default isolation is repeatable read or stricter,
-  concurrent duplicates run the handler once, but the waiting callers get an
-  internal error instead of the first result.
-- A key is 1 to 255 characters with no NUL; anything else is `BAD_USER_INPUT`. Keys are
-  kept for good.
+## Startup check
 
-The runner doesn't migrate databases: include `IDEMPOTENCY_KEY_TABLE_SQL` in
-the service's migration, run as the table owner, with `:service_login`
-replaced by the service's login. It is an ordinary tenant table (`tenant_id`
-in the primary key, forced row-level security, the restrictive tenant
-policy), so the wall check covers it, and the login gets `SELECT, INSERT,
-UPDATE` on it:
+`createCommandRunner` resolves only after these pass, so there is no runner
+that hasn't been checked. It rejects with:
 
-```sql
-CREATE TABLE idempotency_key (
-  tenant_id uuid NOT NULL,
-  user_id uuid NOT NULL,
-  key text NOT NULL,
-  operation text NOT NULL,
-  arguments_hash text NOT NULL,
-  result jsonb,
-  PRIMARY KEY (tenant_id, user_id, key)
-);
--- plus ENABLE and FORCE ROW LEVEL SECURITY, the tenant_wall and anyone_inside policies, and the grant
+- `ServiceDefinitionError`: the schema, entity specs, handlers or `schemas`
+  have a problem. `problems` lists all of them, each with a `check` code to
+  match on (`handler_missing`, `no_roles_allowed`, `response_shape_unsupported`
+  and so on; `ServiceCheck` lists them). This check needs no database.
+- `TenantWallError` (from pg-tenant-guard): the tenant wall has a gap, or the
+  login is too privileged.
+- `StartupCheckError`: the check couldn't vouch for the database. `reason` is
+  one of `connection_not_named`, `connection_failed`, `pool_failed`,
+  `timed_out`, `different_login`, `different_database` and
+  `key_table_unusable`. The last means a mutation takes `idempotencyKey` and
+  the table is missing, differs from `IDEMPOTENCY_KEY_TABLE_SQL`, or the
+  login lacks `SELECT`, `INSERT` or `UPDATE` on it.
+
+The whole check has 30 seconds and writes nothing.
+
+By default the wall check runs on `sql`. Behind a connection pooler that
+moves a client between sessions, name another connection with
+`wallCheck: { connectionUrl }`: a direct URL for the same login and database.
+The check runs on that one connection, and the runner then proves that `sql`
+reaches the same live database by holding an advisory lock on the named
+connection and trying it from `sql`. It also requires both to have the same
+`session_user`. If you pass a `wallCheck` property at all, it must name a
+connection: an undefined URL (such as from a missing environment variable)
+refuses the start as `connection_not_named`, rather than falling back to
+`sql`. Leave the property out to check on `sql`.
+
+## What is logged for an internal outcome
+
+`logFailure(record)` is called once for each `internal` outcome. The default
+writes the record to `console.error`. If it throws or its promise rejects,
+that is ignored. The record is a `FailureRecord`:
+
+- `operation`: the operation's name from the schema, or `null`.
+- `resultPath`: where the handler's value didn't fit the schema, such as
+  `addNote.note.body`, or `null`.
+- `errors`: the error and each `cause`, at most 10. Each has `type` (the
+  error's class name), `code` (a SQLSTATE or a Node or driver code, else
+  `null`), `schema`, `table`, `column` and `constraint` for a Postgres error,
+  and `stack` (at most 50 `file:line:column` entries).
+
+It holds no error message, SQL, argument, stored value, user or tenant,
+because messages can quote any of them. Anything that doesn't fit its field's
+form is left out.
+
+## Describing a service for tools
+
+`describeService(definition)` takes the same `name`, `schema` and
+`entitySpecs` (and optional `documents`) as `createCommandRunner`, with no
+database and no handlers. It returns a `ServiceDescription`:
+the schema as served (framework declarations added, `idempotencyKey` added to
+each mutation that takes one), the roles, the scopes, and each operation's
+name, kind, description, roles, scope, effect, `idempotent`, `responseDocument`
+and `responseShape`. Use it in build tools that generate REST routes, MCP
+tools or clients. `runner.service` is the same value. It throws
+`ServiceDefinitionError` for a problem in the definition itself.
+
+```ts
+import { readFileSync } from 'node:fs';
+import { describeService } from 'graphql-command-runner';
+
+const service = describeService({
+  name: 'notes',
+  schema: readFileSync('schema.graphql', 'utf8'),
+  entitySpecs: [readFileSync('entities/note.yaml', 'utf8')],
+});
+
+for (const operation of service.operations) {
+  console.log(operation.kind, operation.name, operation.scope, operation.roles, operation.effect);
+}
+// query notes notes:read [ 'MEMBER', 'ADMIN' ] null
+// query note notes:read [ 'MEMBER', 'ADMIN' ] null
+// mutation addNote notes:write [ 'MEMBER' ] WRITE
 ```
 
-## Wire forms, and what a handler sees
+## Limits and what it doesn't do
 
-| Scalar | On the wire | Handler receives | Handler may return |
-| --- | --- | --- | --- |
-| `ID` | 26 lowercase Crockford base32 characters; ASCII uppercase accepted in, checked before any case folding | a UUID string | a UUID string (any case) |
-| `Date` | `YYYY-MM-DD` | that string | that string, or a JS `Date` at exactly midnight UTC (what postgres.js gives for a `date` column) |
-| `DateTime` | RFC 3339 with an offset in; always UTC (`Z`) out, fraction kept to the digit (up to 9), trailing zeros dropped | the UTC string | an RFC 3339 string with an offset, or a valid JS `Date` (millisecond precision) |
-| `Decimal` | a plain decimal string, no exponent; a leading `+` and leading zeros are dropped, `-0` becomes `0`, the scale is kept | the normalised string | a plain decimal string, or a `bigint`; never a JS `number` |
-| `Cursor` | a string | the string | a string |
-
-Inputs must be strings, in variables and in document literals alike: an Int
-or Float literal or a JSON number for a `Decimal` is bad input, as is
-anything malformed, wherever it sits (an argument, an input object, a
-list). Malformed `Date`, `DateTime` and `Decimal` values are refused while
-the variables are read, before any role check; malformed IDs are refused
-after the role check, with the path (`pair.first`, `ids[1]`), and so is
-any string argument (a `String`, a `Cursor`, the idempotency key) holding
-a NUL character, which Postgres text can't store. Either way it
-is `BAD_USER_INPUT` and no transaction opens. Year 0000 and leap seconds
-aren't accepted. To keep microseconds from a `timestamptz`, select it as
-RFC 3339 text rather than letting postgres.js make a JS `Date`.
-
-### What a handler returns for a link
-
-For a field of an entity whose type is another entity (`room: Room!`,
-`backup: Room`, `neighbours: [Room!]!`), a handler returns, for each
-linked entity, either its ID (a UUID string) or an object carrying at least
-its `id`. The caller gets the ID either way, on every surface: as
-`{ id }` on GraphQL and as the bare ID elsewhere. Anything else in the
-object is dropped inside the runner and never sent, so a handler doesn't
-have to load a linked entity to return a link to it. A nullable link may be
-null or left out. Anything else (a number, a string that isn't a UUID, an
-object with no `id`) is a fault of the handler: rolled back, logged, and
-answered as `Unexpected error.`
-
-## The generated response
-
-One rule, from the schema alone, picks the fields every surface but GraphQL
-returns (a GraphQL document picks its own, within the same rule for links):
-
-- scalars and enums are included, and so are object types that aren't
-  entities (value types, payloads, pages, error types), in full;
-- an entity is an object type with `@spec(path: "entities.<entity>")`, as
-  the operation spec format writes it. One the operation returns, directly
-  or inside its payload, page or error, is included in full;
-- inside an entity, a link to another entity is selected as `{ id }`, and a
-  list of links as a list of `{ id }`;
-- fields that take arguments are left out;
-- the payload's declared errors come with `__typename` and each member
-  type's fields.
-
-Each document is named after its operation and declares one variable per
-argument, with the argument's name and type (nullable when the argument has
-a default), so a surface passes the operation's arguments as `variables`.
+- **No page-size cap.** A handler that returns a page picks the default size
+  and caps the one a caller asks for. The runner does neither. Without a cap,
+  one caller can ask for every row at once.
+- **No subscriptions.** A schema that declares one is refused.
+- **No `sensitive` or `secret` properties.** An entity spec that marks one is
+  refused (`property_too_sensitive`).
+- **Every object type needs a `@spec`.** One that doesn't say whether it is an
+  entity or a value type is refused (`object_type_without_spec`), and so is an
+  entity field its spec doesn't list.
+- **Fields the result holds can't take arguments**, and unions and interfaces
+  are allowed only as the payload's declared errors.
+- **Keys never expire.** Rows of `idempotency_key` are never removed. Each keeps
+  a copy of the result, personal properties included, and a SHA-256 hash of
+  the arguments. Someone who can read the table can test guesses against that
+  hash. Plan the table's access and cleanup yourself.
+- **It doesn't migrate databases.** You run `IDEMPOTENCY_KEY_TABLE_SQL` and the
+  grants.
+- **It doesn't authenticate.** It trusts the `Caller` it is given, and checks
+  only its form. An empty `roles` or `scopes` grants nothing.
+- **It doesn't send anything.** Codes, bodies, methods and media types belong
+  to the surface.
+- **A connection lost during commit** can leave a call's writes in place while
+  the outcome is `internal`.
 
 ## Tests
 
 ```
 npm install
-npm test        # build, type-check, unit and database tests
+npm test          # build, type-check, unit and database tests
 npm run test:unit
 ```
 
-Build `pg-tenant-guard` first. Its `file:` link is a symlink, so a rebuild
-there is picked up at once. The database tests start one embedded
-PostgreSQL 18 cluster per run, give each test file its own database, and
-stop the cluster with `pg_ctl` at the end. They need Node 24 or later for
-`--test-global-setup`. `test/fixtures` holds copies of the spec format's
-example schema (room booking) and media-wishlist-service's schema, which
-the response document tests run on; refresh them by hand when those change.
-The unit tests' stand-in for postgres.js (`test/support/fake-sql.ts`)
-answers pg-tenant-guard's own scope and wall queries, and the runner's
-startup check of the key table. It tells them apart by
-the values they carry (the guard's setting names) and the wall query's
-`check_name` column, not by their text, but a new column the guard reads
-back still needs adding there.
+pg-tenant-guard is a `file:` dependency and must be built first. The database
+tests start one embedded PostgreSQL 18 cluster per run and give each test file
+its own database. They need Node 24 or later for `--test-global-setup`.
