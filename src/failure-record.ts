@@ -4,7 +4,7 @@
 import { constants } from 'node:os';
 import { TenantTransactionError } from 'pg-tenant-guard';
 import postgres from 'postgres';
-import { InvalidResultError } from './errors.ts';
+import { HandlerWorkError, InvalidResultError } from './errors.ts';
 import type { FailureRecord } from './types.ts';
 
 type ErrorEntry = FailureRecord['errors'][number];
@@ -94,6 +94,7 @@ function typeOf(error: unknown): string {
 
 /** An error's code, when it is one of the fixed ones `FailureRecord` allows. */
 export function errorCode(error: unknown): string | null {
+  if (isA(error, HandlerWorkError)) return 'handler_left_work_running';
   if (isA(error, TenantTransactionError)) {
     const reason = read(error, 'reason');
     return typeof reason === 'string' && /^[a-z_]{1,50}$/.test(reason) ? reason : null;

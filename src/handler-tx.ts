@@ -8,7 +8,7 @@
 // transaction gets a `handle` of its own that counts it as started, or refuses
 // it once the call is over. Savepoints, nested transactions and `rollback()`
 // send their own statements, so they are counted and refused the same way.
-import { Stream, finished } from 'node:stream';
+import { Writable, finished } from 'node:stream';
 import type { TransactionSql } from 'postgres';
 
 /** What a query refused after the call is over fails with. */
@@ -25,9 +25,10 @@ export interface HandlerTransaction {
   readonly tx: TransactionSql;
   /**
    * Refuses every query the handler starts from now on, and resolves once
-   * every query it started before has settled, however it settled.
+   * every query it started before has settled, however it settled: `true`
+   * then, or `false` if some were still unsettled after `limitMs`.
    */
-  close(): Promise<void>;
+  close(limitMs: number): Promise<boolean>;
 }
 
 type Started = PromiseLike<unknown>;
@@ -57,17 +58,17 @@ export function handlerTransaction(tx: TransactionSql): HandlerTransaction {
 
   /**
    * A query made through this transaction, as it will be sent: counted when started, refused once the call is over.
-   * It counts as settled when postgres.js calls its `resolve` or `reject`, or for a COPY, when the stream
-   * it resolves with has finished. Its own promise isn't enough: a cursor read with `for await` replaces both and never settles it,
+   * It counts as settled when postgres.js calls its `resolve` or `reject`, or for a COPY FROM STDIN, when the
+   * stream it resolves with has finished. Its own promise isn't enough: a cursor read with `for await` replaces both and never settles it,
    * and a COPY query's promise settles when the stream is handed over, before the COPY ends.
    */
-  const guardQuery = <T>(made: T): T => {
+  const guardQuery = <T>(made: T, isOpen: () => boolean): T => {
     if (!isLazyQuery(made)) return made;
     const query: LazyQuery = made;
     const handle = query.handle.bind(query);
     query.handle = () => {
       if (query.executed) return;
-      if (closed) {
+      if (!isOpen()) {
         query.executed = true;
         // Handled here as well, so that a query nobody waits for doesn't become an unhandled rejection.
         Promise.prototype.catch.call(query, () => {});
@@ -79,7 +80,9 @@ export function handlerTransaction(tx: TransactionSql): HandlerTransaction {
       for (const key of ['resolve', 'reject'] as const) {
         let current = query[key];
         const watched = function (this: unknown, value: unknown) {
-          if (key === 'resolve' && value instanceof Stream) finished(value as unknown as NodeJS.ReadWriteStream, () => settle());
+          // A COPY FROM STDIN is over when the handler ends its stream. A COPY TO STDOUT is over on the
+          // server when its stream is handed over: what follows queues behind it, read or not.
+          if (key === 'resolve' && value instanceof Writable) finished(value, () => settle());
           else settle();
           return current.call(query, value);
         };
@@ -98,46 +101,65 @@ export function handlerTransaction(tx: TransactionSql): HandlerTransaction {
   };
 
   /** Runs `start` unless the call is over, counting what it gives back. */
-  const ifOpen = <T>(start: () => T): T => {
-    if (closed) return refused() as T;
+  const ifOpen = <T>(start: () => T, isOpen: () => boolean): T => {
+    if (!isOpen()) return refused() as T;
     const result = start();
     if (result instanceof Promise) count(result);
     return result;
   };
 
-  const wrap = (inner: TransactionSql): TransactionSql => {
-    const scoped = (fn: (sql: TransactionSql) => unknown) => (sql: TransactionSql) => fn(wrap(sql));
+  /**
+   * `inner`, refusing queries once `isOpen` says no. That is once the call is over, for the handler's own `tx`.
+   * A savepoint started before then is part of the handler's work, even though postgres.js calls its function
+   * only once the SAVEPOINT is done: the `sql` that function gets stays open until the savepoint settles.
+   */
+  const wrap = (inner: TransactionSql, isOpen: () => boolean): TransactionSql => {
     // `savepoint` and `begin` take an optional name or mode before the function, or are used as a tag.
     const nested = (method: 'savepoint' | 'begin') =>
       (...args: unknown[]) => {
         const first = args[0] as { raw?: unknown } | undefined;
         if (first && Array.isArray(first.raw)) return (wrapped[method] as (fn: (sql: TransactionSql) => unknown) => unknown)((sql) => (sql as unknown as (...a: unknown[]) => unknown)(...args));
         const fn = args.pop() as (sql: TransactionSql) => unknown;
-        return ifOpen(() => (inner[method] as (...a: unknown[]) => unknown)(...args, scoped(fn)));
+        return ifOpen(() => {
+          let running = true;
+          const started = (inner[method] as (...a: unknown[]) => Promise<unknown>)(...args, (sql: TransactionSql) => fn(wrap(sql, () => running)));
+          const over = () => void (running = false);
+          Promise.prototype.then.call(started, over, over);
+          return started;
+        }, isOpen);
       };
     const overrides: Record<PropertyKey, unknown> = {
-      unsafe: (...args: unknown[]) => guardQuery((inner.unsafe as (...a: unknown[]) => unknown)(...args)),
-      file: (...args: unknown[]) => guardQuery((inner.file as (...a: unknown[]) => unknown)(...args)),
-      batch: (...args: unknown[]) => guardQuery((inner as unknown as { batch: (...a: unknown[]) => unknown }).batch(...args)),
+      unsafe: (...args: unknown[]) => guardQuery((inner.unsafe as (...a: unknown[]) => unknown)(...args), isOpen),
+      file: (...args: unknown[]) => guardQuery((inner.file as (...a: unknown[]) => unknown)(...args), isOpen),
+      batch: (...args: unknown[]) => guardQuery((inner as unknown as { batch: (...a: unknown[]) => unknown }).batch(...args), isOpen),
       // postgres.js's own `notify` would send its query past this wrapper. Like it, this sends at once.
       notify: (channel: string, payload: unknown) => wrapped`select pg_notify(${channel}, ${String(payload)})`.execute(),
       savepoint: nested('savepoint'),
       begin: nested('begin'),
-      rollback: () => ifOpen(() => inner.rollback()),
+      rollback: () => ifOpen(() => inner.rollback(), isOpen),
     };
     const wrapped: TransactionSql = new Proxy(inner, {
-      apply: (target, self, args) => guardQuery(Reflect.apply(target as unknown as (...a: unknown[]) => unknown, self, args)),
+      apply: (target, self, args) => guardQuery(Reflect.apply(target as unknown as (...a: unknown[]) => unknown, self, args), isOpen),
       get: (target, key, receiver) => (Object.hasOwn(overrides, key) && key in target ? overrides[key] : Reflect.get(target, key, receiver)),
     });
     return wrapped;
   };
 
   return {
-    tx: wrap(tx),
-    async close() {
+    tx: wrap(tx, () => !closed),
+    async close(limitMs) {
       closed = true;
-      // A query that settles may have been the last thing holding up another, so this looks again until none is left.
-      while (started.size > 0) await Promise.allSettled([...started]);
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<false>((resolve) => (timer = setTimeout(resolve, limitMs, false)));
+      try {
+        // A query that settles may have been the last thing holding up another, so this looks again until none is left.
+        while (started.size > 0) {
+          if ((await Promise.race([Promise.allSettled([...started]), late])) === false) return false;
+        }
+        return true;
+      } finally {
+        clearTimeout(timer);
+      }
     },
   };
 }

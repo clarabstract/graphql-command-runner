@@ -15,8 +15,8 @@ import { TenantTransactionError, tenantTransaction } from 'pg-tenant-guard';
 import type { TransactionSql } from 'postgres';
 import { checkCaller, type CheckedCaller } from './caller.ts';
 import { checkDocument, type CheckedDocument } from './documents.ts';
-import { BadInputError, ServiceDefinitionError } from './errors.ts';
-import { handlerTransaction } from './handler-tx.ts';
+import { BadInputError, HandlerWorkError, ServiceDefinitionError } from './errors.ts';
+import { handlerTransaction, type HandlerTransaction } from './handler-tx.ts';
 import { failureRecord, logSafely, logToConsole } from './failure-record.ts';
 import { IDEMPOTENCY_KEY, claimKey, keyedCall, rememberResult, type KeyedCall } from './idempotency.ts';
 import { decodeArguments, decodeInput, keyProblem } from './inputs.ts';
@@ -70,6 +70,17 @@ interface AdmittedCall {
   readonly keyed: KeyedCall | undefined;
   /** What the document selects from the operation's result. */
   readonly respond: (result: JsonValue) => GraphQLResponse;
+}
+
+/** How long the runner waits, once a handler has settled, for the queries it sent. */
+const HANDLER_WAIT_MS = 5000;
+/** How long it waits for another connection to end the one a handler left work running on. */
+const END_CONNECTION_WAIT_MS = 1000;
+
+/** The backend ID from the second result of `SAVEPOINT …; SELECT pg_backend_pid() AS pid`, if it is there. */
+function backendPid(results: unknown): number | null {
+  const pid = (Array.isArray(results) ? (results[1] as { pid?: unknown }[] | undefined)?.[0]?.pid : undefined);
+  return typeof pid === 'number' && Number.isSafeInteger(pid) ? pid : null;
 }
 
 /** A savepoint name for one call, which no handler can know in advance and so make its own. */
@@ -263,12 +274,35 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
     return { operation, caller, args, keyed, respond };
   }
 
+  /**
+   * Ends the server connection with that backend ID, from another of the pool's connections, so that its
+   * transaction is rolled back even when a query left open on it, such as a COPY, would stop a ROLLBACK.
+   * Gives up after a second: the call is `internal` either way.
+   */
+  async function endConnection(pid: number | null): Promise<void> {
+    if (pid === null) return;
+    const ending = sql`select pg_terminate_backend(${pid})`.then(() => undefined, () => undefined);
+    await Promise.race([ending, new Promise((resolve) => setTimeout(resolve, END_CONNECTION_WAIT_MS).unref())]);
+  }
+
   async function run({ operation, caller: { userId, tenantId, roles }, args, keyed, respond }: AdmittedCall): Promise<ExecuteResult> {
     const scope = { tenantId, userId, roles, readOnly: operation.kind === 'query', schemas };
+    // Settles when a handler left a query running past the wait: the call is then over, whatever its transaction does.
+    let abandon!: (error: HandlerWorkError) => void;
+    const abandoned = new Promise<HandlerWorkError>((resolve) => (abandon = resolve));
     try {
-      return await tenantTransaction(sql, scope, async (tx): Promise<ExecuteResult> => {
+      const done = tenantTransaction(sql, scope, async (tx): Promise<ExecuteResult> => {
         const savepoint = newSavepoint();
-        await tx.unsafe(`SAVEPOINT ${savepoint}`);
+        // The server's own ID for this connection, in the same round trip: a pooler's would be another.
+        const pid = backendPid(await tx.unsafe(`SAVEPOINT ${savepoint}; SELECT pg_backend_pid() AS pid`));
+        /** Closes the handler's `tx` once what it sent has settled, or ends the connection when that takes too long. */
+        const closeHandlerTx = async (handlerTx: HandlerTransaction): Promise<void> => {
+          if (await handlerTx.close(HANDLER_WAIT_MS)) return;
+          const error = new HandlerWorkError(HANDLER_WAIT_MS);
+          await endConnection(pid);
+          abandon(error);
+          throw error;
+        };
         const earlier = keyed && (await claimKey(tx, keyed));
         if (earlier) {
           if (earlier.hash !== keyed.hash) {
@@ -285,13 +319,13 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
         try {
           value = await operation.handler({ args, tx: handlerTx.tx, caller: { userId, tenantId, roles: [...roles] } });
         } catch (error) {
-          await handlerTx.close();
+          await closeHandlerTx(handlerTx);
           if (!(error instanceof BadInputError)) throw error;
           const refused = refusal('badInput', String(error.message));
           await undoIfStillOpen(tx, savepoint);
           throw new RolledBack(refused);
         }
-        await handlerTx.close();
+        await closeHandlerTx(handlerTx);
 
         if (operation.nullIsNotFound && (value === null || value === undefined)) {
           const errors = [{ __typename: NOT_FOUND_TYPENAME, message: NOT_FOUND_MESSAGE }] as const;
@@ -317,6 +351,9 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
         if (keyed) await rememberResult(tx, keyed, result);
         return answer;
       });
+      done.catch(() => {});
+      const settled = await Promise.race([done, abandoned]);
+      return settled instanceof HandlerWorkError ? internal(operation.name, settled) : settled;
     } catch (error) {
       return error instanceof RolledBack ? error.result : internal(operation.name, error);
     }

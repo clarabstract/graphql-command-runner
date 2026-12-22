@@ -253,9 +253,11 @@ A handler is called with `{ args, tx, caller }`.
   (no SQL `COMMIT` or `ROLLBACK`, no `tx.rollback()`): the call is then
   `internal`, and what it wrote may remain. To carry on after a failed query,
   run that query in `tx.savepoint()`. The call waits for a query the handler
-  sent but didn't wait for. Once the handler has settled, `tx` is closed: a
-  query sent through it then fails with code `ERR_CALL_OVER` and never
-  reaches the database.
+  sent but didn't wait for, at most 5 seconds; past that the call is
+  `internal` and its connection is ended. Once the handler has settled, `tx`
+  is closed: a query sent through it then fails with code `ERR_CALL_OVER`.
+  This covers `tx`'s documented methods; code that reaches into postgres.js's
+  internals can get past it.
 - `caller`: `{ userId, tenantId, roles }`, a copy for this call. IDs are
   UUIDs. `roles` holds only roles the schema's `Role` enum declares.
 

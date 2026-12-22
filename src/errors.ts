@@ -62,3 +62,12 @@ export class InvalidCallerError extends Error {
     this.code = code;
   }
 }
+
+/** A handler left a query unsettled past the runner's wait. Logged with the code `handler_left_work_running`. */
+export class HandlerWorkError extends Error {
+  override readonly name = 'HandlerWorkError';
+  readonly code = 'handler_left_work_running';
+  constructor(waitedMs: number) {
+    super(`A query the handler sent was still unsettled ${waitedMs} ms after the handler settled; its connection was ended.`);
+  }
+}

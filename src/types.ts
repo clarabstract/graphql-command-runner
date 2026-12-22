@@ -120,7 +120,8 @@ export interface HandlerContext<Args = Record<string, unknown>> {
    * `internal` whatever the handler reports, and what it wrote may
    * remain. A query the handler made but didn't wait for still
    * counts, and the call waits for it. A query sent after the
-   * handler has settled is refused.
+   * handler has settled is refused. Use `tx` only through its
+   * documented methods.
    */
   readonly tx: TransactionSql;
   /**
@@ -495,8 +496,8 @@ export interface FailureRecord {
      * errors, from a fixed list; a Node system or DNS error name,
      * such as `ECONNREFUSED`, from Node's own lists; a code of
      * capitals, digits and underscores that starts with `ERR_`; or a
-     * `TenantTransactionError`'s `reason`. Any other `code` is
-     * `null`.
+     * `TenantTransactionError`'s `reason`; or the runner's own
+     * `handler_left_work_running`. Any other `code` is `null`.
      */
     readonly code: string | null;
     /**
@@ -733,12 +734,22 @@ export interface CommandRunner {
    * `tx` that the runner closes, not the transaction itself. When the
    * handler's function settles, whatever the outcome, `ok` included,
    * the runner waits until every query the handler made on that `tx`,
-   * or on a savepoint taken from it, has settled. It then closes it,
-   * before its own check and before pg-tenant-guard's. A closed `tx`
-   * refuses a query at the moment it would be sent, not only when it
-   * is made, so a query made earlier and sent later is refused too,
-   * and never reaches the database. So no SQL from the handler runs
-   * after the runner's check, or after the guard's.
+   * or on a savepoint taken from it, has settled. It waits at most 5
+   * seconds. If a query is still unsettled then, the call is
+   * `internal`, logged with the code `handler_left_work_running`, and
+   * the runner ends its connection rather than return it to the pool,
+   * so the transaction is rolled back and nothing the connection held
+   * reaches another call. Otherwise it then closes the `tx`, before
+   * its own check and before pg-tenant-guard's. A closed `tx` refuses
+   * a query at the moment it would be sent, not only when it is made,
+   * so a query made earlier and sent later is refused too. This holds
+   * for queries made and sent through `tx`'s own methods and the
+   * queries they return: the template call, `unsafe`, `file`,
+   * `savepoint`, and `then`, `execute`, `cursor`, `forEach` and the
+   * like. Handler code is trusted. Code that reaches into the
+   * driver's internals, such as calling a query's own `handle` or
+   * building queries from its constructor, is outside this promise,
+   * as is any connection a handler opens itself.
    *
    * A document whose one root field is `__schema`, `__type` or
    * `__typename` is introspection. It skips steps 2 and 3, opens no

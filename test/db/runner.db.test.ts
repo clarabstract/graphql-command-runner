@@ -375,6 +375,78 @@ describe('the runner against Postgres', () => {
       await notes.superuser`delete from unlogged_note`;
     });
 
+    it('does not wait for a COPY TO STDOUT nobody reads', async () => {
+      const runner = await notes.start(
+        addWith(async (tx) => {
+          await tx`copy (select generate_series(1, 10)) to stdout`.readable();
+        }),
+      );
+      assert.equal((await runner.execute({ document: ADD, variables: { body: 'after an unread copy' }, caller: alice })).outcome, 'ok');
+      assert.equal(await notes.stored('after an unread copy'), 1);
+    });
+
+    it('keeps what a savepoint started before the handler settled writes', async () => {
+      const runner = await notes.start(
+        addWith(async (tx) => {
+          void tx.savepoint(async (sp: any) => {
+            await sp`insert into note (id, body, colour) values (${newId()}, 'in a savepoint', 'red')`;
+          });
+        }),
+      );
+      assert.equal((await runner.execute({ document: ADD, variables: { body: 'beside a savepoint' }, caller: alice })).outcome, 'ok');
+      assert.equal(await notes.stored('in a savepoint'), 1);
+    });
+
+    describe('when it leaves a query unsettled for 5 seconds', () => {
+      const leftRunning = (start: (tx: any) => Promise<void>) =>
+        notes.start({
+          async addNote({ tx, args }: { tx: any; args: Record<string, unknown> }) {
+            const [row] = await tx`insert into note (id, body, colour) values (${newId()}, ${args['body'] as string}, 'red') returning id, body, author_id`;
+            await start(tx);
+            return { note: { id: row.id, body: row.body, colour: 'RED', authorId: row.author_id } };
+          },
+        });
+
+      /** Whether every connection of the service's login is idle, outside a transaction, within 2 seconds. */
+      const allIdle = async () => {
+        for (let i = 0; i < 40; i++) {
+          const [row] = await notes.superuser`select count(*)::int as n from pg_stat_activity where usename = ${ROLES.service} and datname = current_database() and state <> 'idle'`;
+          if (row!['n'] === 0) return true;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        return false;
+      };
+
+      it('ends the call as internal and its connection, keeping nothing', async () => {
+        const runner = await leftRunning(async (tx) => {
+          void tx.savepoint(() => new Promise(() => {}));
+        });
+        const began = performance.now();
+        const answer = await runner.execute({ document: ADD, variables: { body: 'left a savepoint open' }, caller: alice });
+        const took = performance.now() - began;
+        assert.equal(answer.outcome, 'internal');
+        assert.ok(took >= 4900 && took < 8000, `took ${took} ms`);
+        assert.equal(lastRecord().errors[0]!.code, 'handler_left_work_running');
+        assert.ok(await allIdle(), 'no connection is left in its transaction');
+        assert.equal(await notes.stored('left a savepoint open'), 0);
+        // The pool still serves calls.
+        assert.equal((await (await notes.start()).execute({ document: ADD, variables: { body: 'next call' }, caller: alice })).outcome, 'ok');
+      });
+
+      it('ends a COPY left open, so no ROLLBACK waits behind it', async () => {
+        const runner = await leftRunning(async (tx) => {
+          const stream = await tx`copy unlogged_note (body) from stdin`.writable();
+          stream.write('half written\n');
+        });
+        const answer = await runner.execute({ document: ADD, variables: { body: 'left a copy open' }, caller: alice });
+        assert.equal(answer.outcome, 'internal');
+        assert.equal(lastRecord().errors[0]!.code, 'handler_left_work_running');
+        assert.ok(await allIdle(), 'no connection is left in its COPY');
+        assert.equal(await notes.stored('left a copy open'), 0);
+        assert.equal(await unlogged(), 0);
+      });
+    });
+
     const ends = [
       ['returns a result', 'ok', ADD, async (tx: any) => {
         const [row] = await tx`insert into note (id, body, colour) values (${newId()}, 'kept', 'red') returning id, body, author_id`;
