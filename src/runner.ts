@@ -78,6 +78,8 @@ const HANDLER_WAIT_MS = 5000;
 const END_CONNECTION_WAIT_MS = 2000;
 /** How long Postgres waits for the backend to go: less than the above, which also covers connecting. */
 const BACKEND_EXIT_WAIT_MS = 1500;
+/** How long it waits for cancel requests to go out. */
+const CANCEL_WAIT_MS = 500;
 
 /** Which server connection, and which transaction on it, a call runs in. */
 interface Backend {
@@ -321,11 +323,11 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
    * open on it, such as a COPY, would stop a ROLLBACK. It uses a connection of its own, not one of the pool's:
    * the pool may have none free, and one queued there could run late. It ends the backend only while it is
    * still in the same transaction, so it never ends another call's, and waits until the backend has gone.
-   * Gives up after `END_CONNECTION_WAIT_MS`: the call is `internal` either way. Says whether it ended it.
-   * Needs Postgres 14 or later, for `pg_terminate_backend`'s wait. Never throws.
+   * Gives up after `END_CONNECTION_WAIT_MS`: the call is `internal` either way. Says whether it ended it,
+   * found it already gone, or failed. Never throws.
    */
-  async function endConnection(backend: Backend | null): Promise<boolean> {
-    if (backend === null) return false;
+  async function endConnection(backend: Backend | null): Promise<'ended' | 'gone' | 'failed'> {
+    if (backend === null) return 'failed';
     let own: postgres.Sql | undefined;
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -336,17 +338,30 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
         where pid = ${backend.pid}
           and (extract(epoch from backend_start) * 1000000)::bigint::text = ${backend.backendStart}
           and (extract(epoch from xact_start) * 1000000)::bigint::text = ${backend.xactStart}`.then(
-        (rows) => rows[0]?.['ended'] === true,
-        () => false,
+        (rows): 'ended' | 'gone' | 'failed' => (rows.length === 0 ? 'gone' : rows[0]!['ended'] === true ? 'ended' : 'failed'),
+        (): 'failed' => 'failed',
       );
-      const late = new Promise<false>((resolve) => (timer = setTimeout(resolve, END_CONNECTION_WAIT_MS, false)));
+      const late = new Promise<'failed'>((resolve) => (timer = setTimeout(resolve, END_CONNECTION_WAIT_MS, 'failed')));
       return await Promise.race([ending, late]);
     } catch {
-      return false;
+      return 'failed';
     } finally {
       clearTimeout(timer);
       void own?.end({ timeout: 0 }).catch(() => {});
     }
+  }
+
+  /**
+   * Ends the connection a handler left work running on, never to be used again, in every way that works:
+   * cancel requests for its running statements, which a closed socket alone doesn't stop until the
+   * statement next touches it; then closing it from the runner's side; then, with a free slot, ending the
+   * server process. Says whether it was ended.
+   */
+  async function endStuckConnection(handlerTx: HandlerTransaction, connection: ClientConnection | null, backend: Backend | null): Promise<boolean> {
+    await handlerTx.cancelRunning(CANCEL_WAIT_MS);
+    const closed = closeConnection(connection);
+    const ended = await endConnection(backend);
+    return ended !== 'failed' || closed;
   }
 
   async function run({ operation, caller: { userId, tenantId, roles }, args, keyed, respond }: AdmittedCall): Promise<ExecuteResult> {
@@ -367,7 +382,7 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
         const closeHandlerTx = async (handlerTx: HandlerTransaction): Promise<void> => {
           if (await handlerTx.close(HANDLER_WAIT_MS)) return;
           leftRunning = true;
-          const error = new HandlerWorkError(HANDLER_WAIT_MS, closeConnection(connection) || (await endConnection(backend)));
+          const error = new HandlerWorkError(HANDLER_WAIT_MS, await endStuckConnection(handlerTx, connection, backend));
           abandon(error);
           throw error;
         };

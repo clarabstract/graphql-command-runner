@@ -458,6 +458,17 @@ describe('the runner against Postgres', () => {
         }
       });
 
+      it('stops a statement left running on the server, not only the client side', async () => {
+        const runner = await leftRunning(async (tx) => {
+          void tx`select pg_sleep(12)`.catch(() => {});
+        });
+        const answer = await runner.execute({ document: ADD, variables: { body: 'left a sleep running' }, caller: alice });
+        assert.equal(answer.outcome, 'internal');
+        assert.deepEqual(lastRecord().errors.map((e) => e.code), ['handler_left_work_running']);
+        assert.ok(await allIdle(), 'the sleeping backend is gone');
+        assert.equal(await notes.stored('left a sleep running'), 0);
+      });
+
       it('ends a COPY left open, so no ROLLBACK waits behind it', async () => {
         const runner = await leftRunning(async (tx) => {
           const stream = await tx`copy unlogged_note (body) from stdin`.writable();

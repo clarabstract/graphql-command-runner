@@ -29,6 +29,11 @@ export interface HandlerTransaction {
    * then, or `false` if some were still unsettled after `limitMs`.
    */
   close(limitMs: number): Promise<boolean>;
+  /**
+   * Asks Postgres to cancel every query the handler sent that is still unsettled, by cancel requests, which
+   * need no connection slot. Resolves when they are sent, or after `limitMs`.
+   */
+  cancelRunning(limitMs: number): Promise<void>;
 }
 
 type Started = PromiseLike<unknown>;
@@ -36,6 +41,7 @@ type Started = PromiseLike<unknown>;
 /** A postgres.js query: a promise that sends itself when `handle` is first called. */
 interface LazyQuery extends Promise<unknown> {
   handle(): void;
+  cancel(): Promise<unknown>;
   resolve(value: unknown): void;
   reject(error: unknown): void;
   executed: boolean;
@@ -47,6 +53,8 @@ const isLazyQuery = (value: unknown): value is LazyQuery =>
 export function handlerTransaction(tx: TransactionSql): HandlerTransaction {
   let closed = false;
   const started = new Set<Started>();
+  /** The queries among them, while unsettled. */
+  const running = new Set<LazyQuery>();
 
   /** Counts something as started until it settles. Its own outcome is left to whoever awaits it. */
   const count = (work: Started): void => {
@@ -76,7 +84,10 @@ export function handlerTransaction(tx: TransactionSql): HandlerTransaction {
         return;
       }
       let settle!: () => void;
-      count(new Promise<void>((resolve) => (settle = resolve)));
+      const settled = new Promise<void>((resolve) => (settle = resolve));
+      count(settled);
+      running.add(query);
+      void settled.then(() => running.delete(query));
       for (const key of ['resolve', 'reject'] as const) {
         let current = query[key];
         const watched = function (this: unknown, value: unknown) {
@@ -147,6 +158,13 @@ export function handlerTransaction(tx: TransactionSql): HandlerTransaction {
 
   return {
     tx: wrap(tx, () => !closed),
+    async cancelRunning(limitMs) {
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, limitMs)));
+      const sent = Promise.allSettled([...running].map((query) => Promise.resolve().then(() => query.cancel())));
+      await Promise.race([sent, late]);
+      clearTimeout(timer);
+    },
     async close(limitMs) {
       closed = true;
       let timer: NodeJS.Timeout | undefined;
