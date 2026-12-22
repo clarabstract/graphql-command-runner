@@ -385,11 +385,12 @@ describe('the runner against Postgres', () => {
       assert.equal(await notes.stored('after an unread copy'), 1);
     });
 
-    it('drains a large COPY TO STDOUT nobody reads, so what follows it is not blocked', async () => {
+    it('drops a large COPY TO STDOUT nobody reads, so what follows it is not blocked', async () => {
+      let unread: any;
       const runner = await notes.start({
         async addNote({ tx, args }: { tx: any; args: Record<string, unknown> }) {
           const [row] = await tx`insert into note (id, body, colour) values (${newId()}, ${args['body'] as string}, 'red') returning id, body, author_id`;
-          await tx`copy (select repeat('x', 100) from generate_series(1, 200000)) to stdout`.readable();
+          unread = await tx`copy (select repeat('x', 100) from generate_series(1, 200000)) to stdout`.readable();
           return { note: { id: row.id, body: row.body, colour: 'RED', authorId: row.author_id } };
         },
       });
@@ -397,6 +398,10 @@ describe('the runner against Postgres', () => {
       assert.equal((await runner.execute({ document: ADD, variables: { body: 'after a large unread copy' }, caller: alice })).outcome, 'ok');
       assert.ok(performance.now() - began < 4000, 'not held to the wait limit');
       assert.equal(await notes.stored('after a large unread copy'), 1);
+      // A reader that comes later fails, rather than getting part of it.
+      await assert.rejects(async () => {
+        for await (const chunk of unread) assert.ok(chunk);
+      }, { code: 'ERR_CALL_OVER' });
     });
 
     it('keeps what a savepoint started before the handler settled writes', async () => {

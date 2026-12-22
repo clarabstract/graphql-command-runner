@@ -170,12 +170,17 @@ export function handlerTransaction(tx: TransactionSql): HandlerTransaction {
     },
     async close(limitMs) {
       closed = true;
-      // A COPY TO STDOUT the handler never read would block what follows it once its buffers fill: drain it.
-      // One the handler is reading is waited for, like a query.
+      // A COPY TO STDOUT the handler never started reading would block what follows it once its buffers fill.
+      // Destroying it makes postgres.js discard the rest, and a reader that comes later fails instead of
+      // getting part of it. One the handler is reading is waited for, like a query.
       for (const stream of readables) {
         if (stream.readableEnded || stream.destroyed) continue;
-        if (stream.readableFlowing === null) stream.resume();
-        count(new Promise<void>((resolve) => finished(stream, () => resolve())));
+        if (stream.readableFlowing === null) {
+          // Kept on the stream for a later reader; not an unhandled 'error' event meanwhile.
+          stream.on('error', () => {});
+          stream.destroy(new CallOverError());
+        }
+        else count(new Promise<void>((resolve) => finished(stream, () => resolve())));
       }
       let timer: NodeJS.Timeout | undefined;
       const late = new Promise<false>((resolve) => (timer = setTimeout(resolve, limitMs, false)));
