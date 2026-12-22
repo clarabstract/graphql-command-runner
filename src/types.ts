@@ -122,6 +122,10 @@ export interface HandlerContext<Args = Record<string, unknown>> {
    * counts, and the call waits for it. A query sent after the
    * handler has settled is refused. Use `tx` only through its
    * documented methods.
+   * A `COPY` stream counts as a query: read it to the end, or end it,
+   * before the handler settles. One still being read is waited for
+   * within the same 5 seconds; one not being read is destroyed, and
+   * reading it later fails with `ERR_CALL_OVER`.
    */
   readonly tx: TransactionSql;
   /**

@@ -27,7 +27,10 @@ not repeat them. Entity specs follow the
 [entity spec format](https://github.com/clarabstract/spec-component/blob/v0.3/references/entity-spec-format.md).
 
 Requirements: Node.js 22.15 or later, and PostgreSQL 15 or later, which the
-startup check enforces through pg-tenant-guard.
+startup check enforces through pg-tenant-guard. Set `idle_in_transaction_session_timeout`
+on the service's login (for example `ALTER ROLE <login> SET
+idle_in_transaction_session_timeout = '60s'`), so that the server ends a
+connection the runner couldn't, with its locks and any idempotency key claim.
 
 Types and rules are documented in the package's `.d.ts` files (start at
 `dist/index.d.ts`). This README is the short version. Where the two differ,

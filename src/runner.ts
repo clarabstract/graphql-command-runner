@@ -81,16 +81,15 @@ const BACKEND_EXIT_WAIT_MS = 1500;
 /** How long it waits for cancel requests to go out. */
 const CANCEL_WAIT_MS = 500;
 
-/** Which server connection, and which transaction on it, a call runs in. */
+/** Which server session a call runs in: a reused pid has another start time. */
 interface Backend {
   readonly pid: number;
   /** Microseconds since the epoch, as text, to compare with Postgres's own without losing precision. */
   readonly backendStart: string;
-  readonly xactStart: string;
 }
 // Microseconds since the epoch, as text: the same in every session, whatever its time zone or date style.
 const micros = (column: string) => `(extract(epoch from ${column}) * 1000000)::bigint::text`;
-const BACKEND_SQL = `SELECT pid, ${micros('backend_start')} AS started, ${micros('xact_start')} AS began FROM pg_stat_activity WHERE pid = pg_backend_pid()`;
+const BACKEND_SQL = `SELECT pid, ${micros('backend_start')} AS started FROM pg_stat_activity WHERE pid = pg_backend_pid()`;
 
 /**
  * The client side of a connection, as postgres.js 4.1.1 keeps it on each query it sends. Not public API: the
@@ -124,10 +123,8 @@ function closeConnection(connection: ClientConnection | null): boolean {
 function backendOf(results: unknown): Backend | null {
   const row = Array.isArray(results) ? (results[1] as Record<string, unknown>[] | undefined)?.[0] : undefined;
   // One-word names, which a pool's column transform leaves as they are.
-  const { pid, started: backendStart, began: xactStart } = row ?? {};
-  return typeof pid === 'number' && Number.isSafeInteger(pid) && typeof backendStart === 'string' && typeof xactStart === 'string'
-    ? { pid, backendStart, xactStart }
-    : null;
+  const { pid, started: backendStart } = row ?? {};
+  return typeof pid === 'number' && Number.isSafeInteger(pid) && typeof backendStart === 'string' ? { pid, backendStart } : null;
 }
 
 /** A savepoint name for one call, which no handler can know in advance and so make its own. */
@@ -212,6 +209,14 @@ function readSchemas(given: unknown, problems: Problems): readonly string[] {
  *
  * It writes nothing to the database. The named connection is closed
  * before the promise settles.
+ *
+ * Requires PostgreSQL 15 or later, which the startup check enforces
+ * through pg-tenant-guard.
+ * The service's login should have `idle_in_transaction_session_timeout`
+ * set, for example `ALTER ROLE <login> SET
+ * idle_in_transaction_session_timeout = '60s'`, so that the server
+ * ends a connection the runner couldn't, together with its locks and
+ * any claim of an idempotency key that it holds.
  *
  * @throws {ServiceDefinitionError} The definition, the handlers or
  *   `schemas` have a problem that `ServiceCheck` lists.
@@ -324,8 +329,8 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
   /**
    * Ends the server connection a call ran on, so that its transaction is rolled back even when a query left
    * open on it, such as a COPY, would stop a ROLLBACK. It uses a connection of its own, not one of the pool's:
-   * the pool may have none free, and one queued there could run late. It ends the backend only while it is
-   * still in the same transaction, so it never ends another call's, and waits until the backend has gone.
+   * the pool may have none free, and one queued there could run late. It matches the session by pid and start
+   * time, which a new transaction doesn't change and a reused pid doesn't share, and waits until it has gone.
    * Gives up after `END_CONNECTION_WAIT_MS`: the call is `internal` either way. Says whether it ended it,
    * found it already gone, or failed. Never throws.
    */
@@ -339,8 +344,7 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
       const ending = own`
         select pg_terminate_backend(pid, ${BACKEND_EXIT_WAIT_MS}) as ended from pg_stat_activity
         where pid = ${backend.pid}
-          and (extract(epoch from backend_start) * 1000000)::bigint::text = ${backend.backendStart}
-          and (extract(epoch from xact_start) * 1000000)::bigint::text = ${backend.xactStart}`.then(
+          and (extract(epoch from backend_start) * 1000000)::bigint::text = ${backend.backendStart}`.then(
         (rows): 'ended' | 'gone' | 'failed' => (rows.length === 0 ? 'gone' : rows[0]!['ended'] === true ? 'ended' : 'failed'),
         (): 'failed' => 'failed',
       );
