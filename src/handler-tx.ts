@@ -93,11 +93,17 @@ export function handlerTransaction(tx: TransactionSql): HandlerTransaction {
       for (const key of ['resolve', 'reject'] as const) {
         let current = query[key];
         const watched = function (this: unknown, value: unknown) {
-          // A COPY FROM STDIN is over when the handler ends its stream. A COPY TO STDOUT is over on the
-          // server when its stream is handed over: what follows queues behind it, read or not.
+          // A COPY FROM STDIN is over when the handler ends its stream. A COPY TO STDOUT counts as settled
+          // when its stream is handed over; what happens to the stream is up to `close`.
           if (key === 'resolve' && value instanceof Writable) finished(value, () => settle());
-          else if (key === 'resolve' && value instanceof Readable) (readables.add(value), settle());
-          else settle();
+          else if (key === 'resolve' && value instanceof Readable) {
+            // An error postgres.js destroys it with before anyone listens isn't an uncaught exception.
+            value.on('error', () => {});
+            // Handed over after the handler settled, nobody can be reading it.
+            if (closed) dropStream(value);
+            else readables.add(value);
+            settle();
+          } else settle();
           return current.call(query, value);
         };
         Object.defineProperty(query, key, { configurable: true, get: () => watched, set: (next) => (current = next) });
@@ -105,6 +111,29 @@ export function handlerTransaction(tx: TransactionSql): HandlerTransaction {
       handle();
     };
     return made;
+  };
+
+  /**
+   * Destroys a COPY TO STDOUT stream nobody is reading, so that postgres.js discards the rest. A stream
+   * destroyed with an error tells only the listeners it has at that moment, so this also tells an 'error'
+   * listener added later, ends a later `pipe` with the error, and gives `read` nothing.
+   */
+  const dropStream = (stream: Readable): void => {
+    const error = new CallOverError();
+    stream.destroy(error);
+    for (const name of ['on', 'addListener', 'once', 'prependListener', 'prependOnceListener'] as const) {
+      const add = stream[name].bind(stream) as (event: string | symbol, listener: (...args: unknown[]) => void) => Readable;
+      (stream as unknown as Record<string, unknown>)[name] = (event: string | symbol, listener: (...args: unknown[]) => void) => {
+        add(event, listener);
+        if (event === 'error') queueMicrotask(() => listener.call(stream, error));
+        return stream;
+      };
+    }
+    stream.read = () => null;
+    stream.pipe = (<T extends NodeJS.WritableStream>(destination: T): T => {
+      (destination as unknown as { destroy?: (error: Error) => void }).destroy?.(error);
+      return destination;
+    }) as Readable['pipe'];
   };
 
   /** A refusal nobody need wait for. */
@@ -173,13 +202,10 @@ export function handlerTransaction(tx: TransactionSql): HandlerTransaction {
       // A COPY TO STDOUT the handler never started reading would block what follows it once its buffers fill.
       // Destroying it makes postgres.js discard the rest, and a reader that comes later fails instead of
       // getting part of it. One the handler is reading is waited for, like a query.
+      // The server may still be producing a dropped COPY; what follows it on the connection waits for that.
       for (const stream of readables) {
         if (stream.readableEnded || stream.destroyed) continue;
-        if (stream.readableFlowing === null) {
-          // Kept on the stream for a later reader; not an unhandled 'error' event meanwhile.
-          stream.on('error', () => {});
-          stream.destroy(new CallOverError());
-        }
+        if (stream.readableFlowing === null) dropStream(stream);
         else count(new Promise<void>((resolve) => finished(stream, () => resolve())));
       }
       let timer: NodeJS.Timeout | undefined;

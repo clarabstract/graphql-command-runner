@@ -1,5 +1,6 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
 import { TenantWallError } from 'pg-tenant-guard';
 import { BadInputError, newId, type Caller, type CommandRunner, type ExecuteResult } from '../../src/index.ts';
 import { decodeId } from '../../src/ids.ts';
@@ -402,6 +403,57 @@ describe('the runner against Postgres', () => {
       await assert.rejects(async () => {
         for await (const chunk of unread) assert.ok(chunk);
       }, { code: 'ERR_CALL_OVER' });
+    });
+
+    it('fails a later error listener and pipe on a COPY TO STDOUT nobody read, with no partial data', async () => {
+      let unread: any;
+      const runner = await notes.start(
+        addWith(async (tx) => {
+          unread = await tx`copy (select generate_series(1, 10)) to stdout`.readable();
+        }),
+      );
+      assert.equal((await runner.execute({ document: ADD, variables: { body: 'late listeners' }, caller: alice })).outcome, 'ok');
+      const heard = await new Promise<{ code?: unknown }>((resolve) => unread.on('error', resolve));
+      assert.equal(heard.code, 'ERR_CALL_OVER');
+      assert.equal(unread.read(), null);
+      const sink = new PassThrough();
+      const sinkError = new Promise<{ code?: unknown }>((resolve) => sink.on('error', resolve));
+      unread.pipe(sink);
+      assert.equal((await sinkError).code, 'ERR_CALL_OVER');
+    });
+
+    it('drops a COPY TO STDOUT handed over after the handler settled', async () => {
+      let late: Promise<any> | undefined;
+      const runner = await notes.start({
+        async addNote({ tx, args }: { tx: any; args: Record<string, unknown> }) {
+          const [row] = await tx`insert into note (id, body, colour) values (${newId()}, ${args['body'] as string}, 'red') returning id, body, author_id`;
+          late = tx`copy (select repeat('x', 100) from generate_series(1, 200000)) to stdout`.readable();
+          return { note: { id: row.id, body: row.body, colour: 'RED', authorId: row.author_id } };
+        },
+      });
+      assert.equal((await runner.execute({ document: ADD, variables: { body: 'copy not awaited' }, caller: alice })).outcome, 'ok');
+      assert.equal(await notes.stored('copy not awaited'), 1);
+      await assert.rejects(async () => {
+        for await (const chunk of await late!) assert.ok(chunk);
+      }, { code: 'ERR_CALL_OVER' });
+    });
+
+    it('raises no uncaught exception for a COPY TO STDOUT that fails at once', async () => {
+      const uncaught: unknown[] = [];
+      const record = (error: unknown) => uncaught.push(error);
+      process.on('uncaughtException', record);
+      try {
+        const runner = await notes.start(
+          addWith(async (tx) => {
+            await tx.unsafe('copy (select 1 / (5 - g) from generate_series(1, 10) g) to stdout').readable();
+          }),
+        );
+        assert.equal((await runner.execute({ document: ADD, variables: { body: 'copy failed' }, caller: alice })).outcome, 'internal');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        assert.deepEqual(uncaught, []);
+      } finally {
+        process.off('uncaughtException', record);
+      }
     });
 
     it('keeps what a savepoint started before the handler settled writes', async () => {

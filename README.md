@@ -263,8 +263,12 @@ A handler is called with `{ args, tx, caller }`.
   `internal` and the runner ends its connection, never returning it to the
   pool: it sends cancel requests for statements still running, closes the
   connection from its own side, and with a free connection slot ends the
-  server process too. When none of that works, the log's error has the cause
-  `ERR_CONNECTION_NOT_ENDED`. Once the handler has settled, `tx`
+  server process too, if it is still in the call's transaction: it misses a
+  session whose handler began a new transaction itself, which the login's
+  `idle_in_transaction_session_timeout` then ends. When none of that works,
+  the log's error has the cause `ERR_CONNECTION_NOT_ENDED`. A `COPY` stream
+  counts as a query: read it to the end, or end it, before the handler
+  settles. One nobody is reading is destroyed. Once the handler has settled, `tx`
   is closed: a query sent through it then fails with code `ERR_CALL_OVER`.
   This covers `tx`'s documented methods; code that reaches into postgres.js's
   internals can get past it.

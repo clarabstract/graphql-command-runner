@@ -81,15 +81,16 @@ const BACKEND_EXIT_WAIT_MS = 1500;
 /** How long it waits for cancel requests to go out. */
 const CANCEL_WAIT_MS = 500;
 
-/** Which server session a call runs in: a reused pid has another start time. */
+/** Which server session, and which transaction in it, a call runs in. */
 interface Backend {
   readonly pid: number;
   /** Microseconds since the epoch, as text, to compare with Postgres's own without losing precision. */
   readonly backendStart: string;
+  readonly xactStart: string;
 }
 // Microseconds since the epoch, as text: the same in every session, whatever its time zone or date style.
 const micros = (column: string) => `(extract(epoch from ${column}) * 1000000)::bigint::text`;
-const BACKEND_SQL = `SELECT pid, ${micros('backend_start')} AS started FROM pg_stat_activity WHERE pid = pg_backend_pid()`;
+const BACKEND_SQL = `SELECT pid, ${micros('backend_start')} AS started, ${micros('xact_start')} AS began FROM pg_stat_activity WHERE pid = pg_backend_pid()`;
 
 /**
  * The client side of a connection, as postgres.js 4.1.1 keeps it on each query it sends. Not public API: the
@@ -123,8 +124,10 @@ function closeConnection(connection: ClientConnection | null): boolean {
 function backendOf(results: unknown): Backend | null {
   const row = Array.isArray(results) ? (results[1] as Record<string, unknown>[] | undefined)?.[0] : undefined;
   // One-word names, which a pool's column transform leaves as they are.
-  const { pid, started: backendStart } = row ?? {};
-  return typeof pid === 'number' && Number.isSafeInteger(pid) && typeof backendStart === 'string' ? { pid, backendStart } : null;
+  const { pid, started: backendStart, began: xactStart } = row ?? {};
+  return typeof pid === 'number' && Number.isSafeInteger(pid) && typeof backendStart === 'string' && typeof xactStart === 'string'
+    ? { pid, backendStart, xactStart }
+    : null;
 }
 
 /** A savepoint name for one call, which no handler can know in advance and so make its own. */
@@ -329,8 +332,10 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
   /**
    * Ends the server connection a call ran on, so that its transaction is rolled back even when a query left
    * open on it, such as a COPY, would stop a ROLLBACK. It uses a connection of its own, not one of the pool's:
-   * the pool may have none free, and one queued there could run late. It matches the session by pid and start
-   * time, which a new transaction doesn't change and a reused pid doesn't share, and waits until it has gone.
+   * the pool may have none free, and one queued there could run late. It ends the session only while it is
+   * still in the call's transaction: behind a pooler, a session the handler committed on may already serve
+   * another client. So it misses a session whose handler began a new transaction itself, which the login's
+   * `idle_in_transaction_session_timeout` then ends. It waits until the session has gone.
    * Gives up after `END_CONNECTION_WAIT_MS`: the call is `internal` either way. Says whether it ended it,
    * found it already gone, or failed. Never throws.
    */
@@ -344,7 +349,8 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
       const ending = own`
         select pg_terminate_backend(pid, ${BACKEND_EXIT_WAIT_MS}) as ended from pg_stat_activity
         where pid = ${backend.pid}
-          and (extract(epoch from backend_start) * 1000000)::bigint::text = ${backend.backendStart}`.then(
+          and (extract(epoch from backend_start) * 1000000)::bigint::text = ${backend.backendStart}
+          and (extract(epoch from xact_start) * 1000000)::bigint::text = ${backend.xactStart}`.then(
         (rows): 'ended' | 'gone' | 'failed' => (rows.length === 0 ? 'gone' : rows[0]!['ended'] === true ? 'ended' : 'failed'),
         (): 'failed' => 'failed',
       );
@@ -381,7 +387,7 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
     try {
       const done = tenantTransaction(sql, scope, async (tx): Promise<ExecuteResult> => {
         const savepoint = newSavepoint();
-        // The server's own ID for this connection and transaction, in the same round trip: a pooler's would be another.
+        // The server's own ID for this session and transaction, in the same round trip: a pooler's would be another.
         const marker = tx.unsafe(`SAVEPOINT ${savepoint}; ${BACKEND_SQL}`);
         const backend = backendOf(await marker);
         const connection = connectionOf(marker);
