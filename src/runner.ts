@@ -12,7 +12,7 @@ import {
 } from 'graphql';
 import { randomBytes } from 'node:crypto';
 import { TenantTransactionError, tenantTransaction } from 'pg-tenant-guard';
-import type { TransactionSql } from 'postgres';
+import postgres, { type TransactionSql } from 'postgres';
 import { checkCaller, type CheckedCaller } from './caller.ts';
 import { checkDocument, type CheckedDocument } from './documents.ts';
 import { BadInputError, HandlerWorkError, ServiceDefinitionError } from './errors.ts';
@@ -74,13 +74,26 @@ interface AdmittedCall {
 
 /** How long the runner waits, once a handler has settled, for the queries it sent. */
 const HANDLER_WAIT_MS = 5000;
-/** How long it waits for another connection to end the one a handler left work running on. */
-const END_CONNECTION_WAIT_MS = 1000;
+/** How long it waits for a connection of its own to end the one a handler left work running on. */
+const END_CONNECTION_WAIT_MS = 2000;
 
-/** The backend ID from the second result of `SAVEPOINT …; SELECT pg_backend_pid() AS pid`, if it is there. */
-function backendPid(results: unknown): number | null {
-  const pid = (Array.isArray(results) ? (results[1] as { pid?: unknown }[] | undefined)?.[0]?.pid : undefined);
-  return typeof pid === 'number' && Number.isSafeInteger(pid) ? pid : null;
+/** Which server connection, and which transaction on it, a call runs in. */
+interface Backend {
+  readonly pid: number;
+  /** As text, to compare with Postgres's own without losing precision. */
+  readonly backendStart: string;
+  readonly xactStart: string;
+}
+const BACKEND_SQL = 'SELECT pid, backend_start::text AS started, xact_start::text AS began FROM pg_stat_activity WHERE pid = pg_backend_pid()';
+
+/** The `Backend` from the second result of `SAVEPOINT …; ${BACKEND_SQL}`, if it is there. */
+function backendOf(results: unknown): Backend | null {
+  const row = Array.isArray(results) ? (results[1] as Record<string, unknown>[] | undefined)?.[0] : undefined;
+  // One-word names, which a pool's column transform leaves as they are.
+  const { pid, started: backendStart, began: xactStart } = row ?? {};
+  return typeof pid === 'number' && Number.isSafeInteger(pid) && typeof backendStart === 'string' && typeof xactStart === 'string'
+    ? { pid, backendStart, xactStart }
+    : null;
 }
 
 /** A savepoint name for one call, which no handler can know in advance and so make its own. */
@@ -275,31 +288,49 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
   }
 
   /**
-   * Ends the server connection with that backend ID, from another of the pool's connections, so that its
-   * transaction is rolled back even when a query left open on it, such as a COPY, would stop a ROLLBACK.
-   * Gives up after a second: the call is `internal` either way.
+   * Ends the server connection a call ran on, so that its transaction is rolled back even when a query left
+   * open on it, such as a COPY, would stop a ROLLBACK. It uses a connection of its own, not one of the pool's:
+   * the pool may have none free, and one queued there could run late. It ends the backend only while it is
+   * still in the same transaction, so it never ends another call's, and waits until the backend has gone.
+   * Gives up after `END_CONNECTION_WAIT_MS`: the call is `internal` either way. Says whether it ended it.
    */
-  async function endConnection(pid: number | null): Promise<void> {
-    if (pid === null) return;
-    const ending = sql`select pg_terminate_backend(${pid})`.then(() => undefined, () => undefined);
-    await Promise.race([ending, new Promise((resolve) => setTimeout(resolve, END_CONNECTION_WAIT_MS).unref())]);
+  async function endConnection(backend: Backend | null): Promise<boolean> {
+    if (backend === null) return false;
+    // The pool's own parsed options, which postgres.js takes as they are.
+    const own = postgres({ ...sql.options, max: 1, connect_timeout: END_CONNECTION_WAIT_MS / 1000 } as unknown as postgres.Options<{}>);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const ending = own`
+        select pg_terminate_backend(pid, ${END_CONNECTION_WAIT_MS}) as ended from pg_stat_activity
+        where pid = ${backend.pid} and backend_start::text = ${backend.backendStart} and xact_start::text = ${backend.xactStart}`.then(
+        (rows) => rows[0]?.['ended'] === true,
+        () => false,
+      );
+      const late = new Promise<false>((resolve) => (timer = setTimeout(resolve, END_CONNECTION_WAIT_MS, false)));
+      return await Promise.race([ending, late]);
+    } finally {
+      clearTimeout(timer);
+      void own.end({ timeout: 0 }).catch(() => {});
+    }
   }
 
   async function run({ operation, caller: { userId, tenantId, roles }, args, keyed, respond }: AdmittedCall): Promise<ExecuteResult> {
     const scope = { tenantId, userId, roles, readOnly: operation.kind === 'query', schemas };
     // Settles when a handler left a query running past the wait: the call is then over, whatever its transaction does.
     let abandon!: (error: HandlerWorkError) => void;
+    // Set as soon as the wait runs out, so that whatever the transaction then fails with, the call is logged as this.
+    let leftRunning = false;
     const abandoned = new Promise<HandlerWorkError>((resolve) => (abandon = resolve));
     try {
       const done = tenantTransaction(sql, scope, async (tx): Promise<ExecuteResult> => {
         const savepoint = newSavepoint();
-        // The server's own ID for this connection, in the same round trip: a pooler's would be another.
-        const pid = backendPid(await tx.unsafe(`SAVEPOINT ${savepoint}; SELECT pg_backend_pid() AS pid`));
+        // The server's own ID for this connection and transaction, in the same round trip: a pooler's would be another.
+        const backend = backendOf(await tx.unsafe(`SAVEPOINT ${savepoint}; ${BACKEND_SQL}`));
         /** Closes the handler's `tx` once what it sent has settled, or ends the connection when that takes too long. */
         const closeHandlerTx = async (handlerTx: HandlerTransaction): Promise<void> => {
           if (await handlerTx.close(HANDLER_WAIT_MS)) return;
-          const error = new HandlerWorkError(HANDLER_WAIT_MS);
-          await endConnection(pid);
+          leftRunning = true;
+          const error = new HandlerWorkError(HANDLER_WAIT_MS, await endConnection(backend));
           abandon(error);
           throw error;
         };
@@ -355,6 +386,7 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
       const settled = await Promise.race([done, abandoned]);
       return settled instanceof HandlerWorkError ? internal(operation.name, settled) : settled;
     } catch (error) {
+      if (leftRunning) return internal(operation.name, error instanceof HandlerWorkError ? error : await abandoned);
       return error instanceof RolledBack ? error.result : internal(operation.name, error);
     }
   }

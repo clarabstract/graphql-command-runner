@@ -67,7 +67,13 @@ export class InvalidCallerError extends Error {
 export class HandlerWorkError extends Error {
   override readonly name = 'HandlerWorkError';
   readonly code = 'handler_left_work_running';
-  constructor(waitedMs: number) {
-    super(`A query the handler sent was still unsettled ${waitedMs} ms after the handler settled; its connection was ended.`);
+  /** Whether the runner could end the connection. */
+  readonly connectionEnded: boolean;
+  constructor(waitedMs: number, connectionEnded: boolean) {
+    super(
+      `A query the handler sent was still unsettled ${waitedMs} ms after the handler settled; ` +
+        (connectionEnded ? 'its connection was ended.' : 'its connection could not be ended.'),
+    );
+    this.connectionEnded = connectionEnded;
   }
 }

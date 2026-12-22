@@ -433,6 +433,28 @@ describe('the runner against Postgres', () => {
         assert.equal((await (await notes.start()).execute({ document: ADD, variables: { body: 'next call' }, caller: alice })).outcome, 'ok');
       });
 
+      it('ends a COPY left open on a pool of one connection, and the pool serves the next call', async () => {
+        const sql = notes.db.connect(ROLES.service, { max: 1 });
+        try {
+          const handlers = {
+            async addNote({ tx, args }: { tx: any; args: Record<string, unknown> }) {
+              const [row] = await tx`insert into note (id, body, colour) values (${newId()}, ${args['body'] as string}, 'red') returning id, body, author_id`;
+              if (args['body'] === 'copy on one') (await tx`copy unlogged_note (body) from stdin`.writable()).write('half\n');
+              return { note: { id: row.id, body: row.body, colour: 'RED', authorId: row.author_id } };
+            },
+          };
+          const runner = await notes.start(handlers, { sql });
+          assert.equal((await runner.execute({ document: ADD, variables: { body: 'copy on one' }, caller: alice })).outcome, 'internal');
+          assert.equal(lastRecord().errors[0]!.code, 'handler_left_work_running');
+          assert.ok(await allIdle(), 'no connection is left in its COPY');
+          assert.equal((await runner.execute({ document: ADD, variables: { body: 'next on one' }, caller: alice })).outcome, 'ok');
+          assert.equal(await notes.stored('copy on one'), 0);
+          assert.equal(await notes.stored('next on one'), 1);
+        } finally {
+          await sql.end({ timeout: 0 });
+        }
+      });
+
       it('ends a COPY left open, so no ROLLBACK waits behind it', async () => {
         const runner = await leftRunning(async (tx) => {
           const stream = await tx`copy unlogged_note (body) from stdin`.writable();
