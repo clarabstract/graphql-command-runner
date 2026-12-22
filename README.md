@@ -102,10 +102,11 @@ properties:
     set-by: system
 ```
 
-Migration, run once as the role that owns the tables. The table's policies
-take the tenant from `app.tenant_id`, which the runner sets for each
-transaction. The login must be able to use the idempotency table, so the
-migration grants it.
+Database setup, run once by the deployment as the role that owns the tables.
+The table's policies take the tenant from `app.tenant_id`, which the runner
+sets for each transaction. The setup also makes the idempotency key table and
+grants the login what it needs on it: that part is the deployment setup's, not
+the service's own migrations'.
 
 The service's login must not own the tables, and must not be able to create
 temporary tables, which Postgres lets every login do by default. The database's
@@ -126,7 +127,7 @@ import {
 
 const login = 'notes_service';
 
-const migration = `
+const setup = `
 SET search_path = public;
 
 CREATE TABLE note (
@@ -149,7 +150,7 @@ GRANT SELECT, INSERT, UPDATE ON idempotency_key TO ${login};
 `;
 
 const owner = postgres(process.env.OWNER_DATABASE_URL!, { max: 1 });
-await owner.unsafe(migration);
+await owner.unsafe(setup);
 await owner.end();
 ```
 
@@ -274,7 +275,7 @@ else it throws, or a value that doesn't fit the schema, is `internal`.
 
 Everything the handler wrote is rolled back for every outcome except `ok`.
 
-Add the tenant to inserts through a column default, as the migration above
+Add the tenant to inserts through a column default, as the setup above
 does, or by `caller.tenantId`.
 
 ## Outcomes
@@ -385,11 +386,11 @@ another operation is `badInput`. Two calls with the same key at once: one
 runs, the other waits for it and then repeats it, or runs itself if the first
 wasn't remembered. That wait relies on the `READ COMMITTED` isolation level,
 which is Postgres's default; don't change it for the service's login. The
-migration must create the table with `IDEMPOTENCY_KEY_TABLE_SQL`, in the
+deployment setup creates the table with `IDEMPOTENCY_KEY_TABLE_SQL`, in the
 first schema of its session's `search_path`, and that schema must be one of
 the runner's `schemas` option (default `['public']`). The SQL grants nothing,
-so grant `SELECT, INSERT, UPDATE` to the service's login, as the example
-does.
+so the setup grants `SELECT, INSERT, UPDATE` to the service's login, as the
+example does.
 
 ## Startup check
 
@@ -487,10 +488,11 @@ for (const operation of service.operations) {
   a copy of the result, personal properties included, and a SHA-256 hash of
   the arguments. Someone who can read the table can test guesses against that
   hash. Plan the table's access and cleanup yourself.
-- **It doesn't migrate databases.** You run `IDEMPOTENCY_KEY_TABLE_SQL` and the
-  grants.
+- **It doesn't set up databases.** The deployment setup runs
+  `IDEMPOTENCY_KEY_TABLE_SQL` and the grants.
 - **It doesn't authenticate.** It trusts the `Caller` it is given, and checks
-  only its form. An empty `roles` or `scopes` grants nothing.
+  only its form. A request whose tenant the token check can't settle never
+  becomes a `Caller`: the token check refuses it as `badInput`. An empty `roles` or `scopes` grants nothing.
 - **It doesn't send anything.** Codes, bodies, methods and media types belong
   to the surface.
 - **A connection lost during commit** can leave a call's writes in place while

@@ -17,17 +17,18 @@ export const IDEMPOTENCY_KEY = 'idempotencyKey';
 export const MAX_KEY_LENGTH = 255;
 
 /**
- * SQL that creates the runner's `idempotency_key` table, for the
- * service's own migrations to run once, as the role that owns the
- * tables. The runner never runs it. It creates the table in the
- * first schema of that session's `search_path`, which must be one
- * of the runner's `schemas`, and fails if the table exists.
+ * SQL that creates the runner's `idempotency_key` table. The
+ * deployment setup runs it once, as the role that owns the tables;
+ * the service's own migrations don't, and the runner never does. It
+ * creates the table in the first schema of that session's
+ * `search_path`, which must be one of the runner's `schemas`, and
+ * fails if the table exists.
  *
  * It is a tenant table like any other: `tenant_id` is in its key
  * and row-level security is enabled and forced with the tenant
  * policy, so `assertTenantWall` passes on it. The SQL grants
- * nothing: the migration must grant the service's login `SELECT`,
- * `INSERT` and `UPDATE` on it.
+ * nothing: the deployment setup grants the service's login
+ * `SELECT`, `INSERT` and `UPDATE` on it.
  *
  * Rows are never removed. Each keeps a copy of the result it
  * remembers, personal properties included. Of the arguments it keeps

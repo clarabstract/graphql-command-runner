@@ -63,6 +63,10 @@ export type Outcome =
  * says, but checks its form on every call, as `execute` describes.
  *
  * An empty list grants nothing. It never means "no restriction".
+ *
+ * A request whose tenant the token check can't settle has no
+ * `Caller`: the token check refuses it as `badInput`, and it never
+ * reaches `execute`.
  */
 export interface Caller {
   /** The internal user ID, in its wire form. */
