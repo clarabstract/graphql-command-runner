@@ -220,6 +220,10 @@ function readSchemas(given: unknown, problems: Problems): readonly string[] {
  * idle_in_transaction_session_timeout = '60s'`, so that the server
  * ends a connection the runner couldn't, together with its locks and
  * any claim of an idempotency key that it holds.
+ * The login should also have `statement_timeout` set, for example
+ * `ALTER ROLE <login> SET statement_timeout = '60s'`, at least the
+ * service's request timeout. It ends a statement the runner can't
+ * see the end of, such as a `COPY` a handler started and left unread.
  *
  * @throws {ServiceDefinitionError} The definition, the handlers or
  *   `schemas` have a problem that `ServiceCheck` lists.

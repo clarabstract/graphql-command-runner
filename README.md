@@ -30,7 +30,10 @@ Requirements: Node.js 22.15 or later, and PostgreSQL 15 or later, which the
 startup check enforces through pg-tenant-guard. Set `idle_in_transaction_session_timeout`
 on the service's login (for example `ALTER ROLE <login> SET
 idle_in_transaction_session_timeout = '60s'`), so that the server ends a
-connection the runner couldn't, with its locks and any idempotency key claim.
+connection the runner couldn't, with its locks and any idempotency key claim. Set
+`statement_timeout` on it too (for example `ALTER ROLE <login> SET
+statement_timeout = '60s'`, at least the service's request timeout): it ends a
+statement the runner can't see the end of.
 
 Types and rules are documented in the package's `.d.ts` files (start at
 `dist/index.d.ts`). This README is the short version. Where the two differ,
@@ -268,7 +271,9 @@ A handler is called with `{ args, tx, caller }`.
   `idle_in_transaction_session_timeout` then ends. When none of that works,
   the log's error has the cause `ERR_CONNECTION_NOT_ENDED`. A `COPY` stream
   counts as a query: read it to the end, or end it, before the handler
-  settles. One nobody is reading is destroyed. Once the handler has settled, `tx`
+  settles. One nobody is reading is destroyed. A limit: an unread
+  `COPY TO STDOUT` that the server produces slowly isn't bounded by the
+  5 seconds, only by `statement_timeout`. Once the handler has settled, `tx`
   is closed: a query sent through it then fails with code `ERR_CALL_OVER`.
   This covers `tx`'s documented methods; code that reaches into postgres.js's
   internals can get past it.
