@@ -496,6 +496,8 @@ for (const operation of service.operations) {
   a copy of the result, personal properties included, and a SHA-256 hash of
   the arguments. Someone who can read the table can test guesses against that
   hash. Plan the table's access and cleanup yourself.
+- **No column transforms.** Give it a pool without postgres.js's `transform`
+  option (such as `postgres.camel`): pg-tenant-guard then refuses every call.
 - **It doesn't set up databases.** The deployment setup runs
   `IDEMPOTENCY_KEY_TABLE_SQL` and the grants.
 - **It doesn't authenticate.** It trusts the `Caller` it is given, and checks
