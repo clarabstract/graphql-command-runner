@@ -92,7 +92,10 @@ interface Backend {
 const micros = (column: string) => `(extract(epoch from ${column}) * 1000000)::bigint::text`;
 const BACKEND_SQL = `SELECT pid, ${micros('backend_start')} AS started, ${micros('xact_start')} AS began FROM pg_stat_activity WHERE pid = pg_backend_pid()`;
 
-/** The client side of a connection, as postgres.js 4.1.1 keeps it on each query it sends. Not public API. */
+/**
+ * The client side of a connection, as postgres.js 4.1.1 keeps it on each query it sends. Not public API: the
+ * package pins postgres.js to that exact version, and a test proves closing it ends the server process.
+ */
 interface ClientConnection {
   destroy(error: Error): void;
 }

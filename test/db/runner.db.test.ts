@@ -469,6 +469,36 @@ describe('the runner against Postgres', () => {
         assert.equal(await notes.stored('left a sleep running'), 0);
       });
 
+      it("ends the server process by closing the connection from the runner's own side, with no slot to spare", async () => {
+        // A login allowed one connection: the pool holds it, so ending the server process from another can't work.
+        await notes.superuser.unsafe(`CREATE ROLE closer_login LOGIN PASSWORD 'closer_login' CONNECTION LIMIT 1 IN ROLE ${ROLES.service}`);
+        const sql = notes.db.connect('closer_login', { max: 1 });
+        try {
+          const handlers = {
+            async addNote({ tx, args }: { tx: any; args: Record<string, unknown> }) {
+              const [row] = await tx`insert into note (id, body, colour) values (${newId()}, ${args['body'] as string}, 'red') returning id, body, author_id`;
+              if (args['body'] === 'closed by the runner') void tx`select pg_sleep(12)`.catch(() => {});
+              return { note: { id: row.id, body: row.body, colour: 'RED', authorId: row.author_id } };
+            },
+          };
+          const runner = await notes.start(handlers, { sql });
+          const [before] = await notes.superuser`select pid from pg_stat_activity where usename = 'closer_login'`;
+          assert.equal((await runner.execute({ document: ADD, variables: { body: 'closed by the runner' }, caller: alice })).outcome, 'internal');
+          assert.deepEqual(lastRecord().errors.map((e) => e.code), ['handler_left_work_running']);
+          let gone = false;
+          for (let i = 0; i < 40 && !gone; i++) {
+            gone = (await notes.superuser`select 1 from pg_stat_activity where pid = ${before!['pid']}`).length === 0;
+            if (!gone) await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          assert.ok(gone, 'the server process is gone');
+          assert.equal(await notes.stored('closed by the runner'), 0);
+          assert.equal((await runner.execute({ document: ADD, variables: { body: 'after the close' }, caller: alice })).outcome, 'ok');
+        } finally {
+          await sql.end({ timeout: 0 });
+          await notes.superuser.unsafe('DROP ROLE closer_login');
+        }
+      });
+
       it('ends a COPY left open, so no ROLLBACK waits behind it', async () => {
         const runner = await leftRunning(async (tx) => {
           const stream = await tx`copy unlogged_note (body) from stdin`.writable();

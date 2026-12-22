@@ -738,12 +738,11 @@ export interface CommandRunner {
    * seconds. If a query is still unsettled then, the call is
    * `internal`, logged with the code `handler_left_work_running`. The
    * runner never returns that connection to the pool for another
-   * call. It ends it in the first of these ways that works: by
-   * closing the connection from its own side, which Postgres takes as
-   * a rollback; by a cancel request, which needs no connection slot,
-   * and then a `ROLLBACK` and a close; or by ending the server
-   * process from another connection. If none works, the connection
-   * stays held and unused, and the failure is logged with the code
+   * call. It cancels any statement still running, closes the
+   * connection from its own side, and, if it can get another
+   * connection, ends the server process from there. If the
+   * connection may still be open after that, it stays held and
+   * unused, and this is logged with the code
    * `ERR_CONNECTION_NOT_ENDED`. The call is `internal` in every case.
    * Otherwise it then closes the `tx`, before
    * its own check and before pg-tenant-guard's. A closed `tx` refuses
