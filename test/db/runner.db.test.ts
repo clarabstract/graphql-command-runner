@@ -208,28 +208,42 @@ describe('the runner against Postgres', () => {
     assert.equal(await notes.stored('after a savepoint'), 1);
   });
 
-  it('keeps nothing of a write a handler left running when it found nothing', async () => {
+  describe('keeps nothing of a write a handler left running', () => {
     const schema = `${fixtureDefinition('notes').schema}
       extend type Mutation { touchNote(id: ID!): Note @effect(kind: WRITE) @allow(roles: [MEMBER]) }`;
-    const leaving = await notes.start(
-      {
-        async touchNote({ tx }) {
-          // One write after another, so that one is always on its way while the call ends.
-          const writeOn = async () => {
-            for (;;) await tx`insert into note (id, body, colour) values (${newId()}, ${`late ${newId()}`}, 'red')`;
-          };
-          writeOn().catch(() => {});
-          await tx`select 1`;
-          return null;
+    /** A handler that keeps writing, one write after another so that one is always on its way while the call ends, and then ends as `then` says. */
+    const leaving = (then: () => unknown) => async ({ tx }: { tx: any }) => {
+      const writeOn = async () => {
+        for (;;) await tx`insert into note (id, body, colour) values (${newId()}, ${`late ${newId()}`}, 'red')`;
+      };
+      writeOn().catch(() => {});
+      await tx`select 1`;
+      return then();
+    };
+    const cases = [
+      ['when it found nothing', 'touchNote', `mutation { touchNote(id: "${newWireId()}") { id } }`, () => null, 'internal'],
+      [
+        'when it refused its arguments',
+        'touchNote',
+        `mutation { touchNote(id: "${newWireId()}") { id } }`,
+        () => {
+          throw new BadInputError('No.');
         },
-      },
-      { schema },
-    );
-    for (let i = 0; i < 5; i++) {
-      const answer = await leaving.execute({ document: `mutation { touchNote(id: "${newWireId()}") { id } }`, caller: alice });
-      const [late] = await notes.superuser`select count(*)::int as n from note where body like 'late %'`;
-      assert.equal(late!['n'], 0);
-      assert.equal(answer.outcome, 'internal');
+        'badInput',
+      ],
+      ['when it returned a declared error', 'addNote', 'mutation { addNote(body: "x", colour: RED) { note { id } } }', () => taken, 'declaredError'],
+    ] as const;
+
+    for (const [when, operation, document, then, outcome] of cases) {
+      it(when, async () => {
+        const runner = await notes.start({ touchNote: () => null, [operation]: leaving(then) }, { schema });
+        for (let i = 0; i < 5; i++) {
+          const answer = await runner.execute({ document, caller: alice });
+          const [late] = await notes.superuser`select count(*)::int as n from note where body like 'late %'`;
+          assert.equal(late!['n'], 0);
+          assert.equal(answer.outcome, outcome);
+        }
+      });
     }
   });
 
