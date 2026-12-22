@@ -387,6 +387,9 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
           leftRunning = true;
           const error = new HandlerWorkError(HANDLER_WAIT_MS, await endStuckConnection(handlerTx, connection, backend));
           abandon(error);
+          // A connection that may still be open stays held and unused: settling here would let postgres.js
+          // roll it back and return it to the pool. Holding it costs one pool slot for good.
+          if (!error.connectionEnded) await new Promise<never>(() => {});
           throw error;
         };
         const earlier = keyed && (await claimKey(tx, keyed));

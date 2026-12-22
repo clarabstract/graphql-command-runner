@@ -8,7 +8,7 @@
 // transaction gets a `handle` of its own that counts it as started, or refuses
 // it once the call is over. Savepoints, nested transactions and `rollback()`
 // send their own statements, so they are counted and refused the same way.
-import { Writable, finished } from 'node:stream';
+import { Readable, Writable, finished } from 'node:stream';
 import type { TransactionSql } from 'postgres';
 
 /** What a query refused after the call is over fails with. */
@@ -55,6 +55,8 @@ export function handlerTransaction(tx: TransactionSql): HandlerTransaction {
   const started = new Set<Started>();
   /** The queries among them, while unsettled. */
   const running = new Set<LazyQuery>();
+  /** COPY TO STDOUT streams handed to the handler. */
+  const readables = new Set<Readable>();
 
   /** Counts something as started until it settles. Its own outcome is left to whoever awaits it. */
   const count = (work: Started): void => {
@@ -94,6 +96,7 @@ export function handlerTransaction(tx: TransactionSql): HandlerTransaction {
           // A COPY FROM STDIN is over when the handler ends its stream. A COPY TO STDOUT is over on the
           // server when its stream is handed over: what follows queues behind it, read or not.
           if (key === 'resolve' && value instanceof Writable) finished(value, () => settle());
+          else if (key === 'resolve' && value instanceof Readable) (readables.add(value), settle());
           else settle();
           return current.call(query, value);
         };
@@ -167,6 +170,13 @@ export function handlerTransaction(tx: TransactionSql): HandlerTransaction {
     },
     async close(limitMs) {
       closed = true;
+      // A COPY TO STDOUT the handler never read would block what follows it once its buffers fill: drain it.
+      // One the handler is reading is waited for, like a query.
+      for (const stream of readables) {
+        if (stream.readableEnded || stream.destroyed) continue;
+        if (stream.readableFlowing === null) stream.resume();
+        count(new Promise<void>((resolve) => finished(stream, () => resolve())));
+      }
       let timer: NodeJS.Timeout | undefined;
       const late = new Promise<false>((resolve) => (timer = setTimeout(resolve, limitMs, false)));
       try {
