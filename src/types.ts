@@ -145,6 +145,11 @@ export interface HandlerContext<Args = Record<string, unknown>> {
  *   decimal string or a `bigint`, never a `number`. A `Cursor`, or
  *   a scalar the service's schema declares, is a string, sent
  *   unchanged.
+ * - A `String`, `Int`, `Float` or `Boolean` follows GraphQL's
+ *   usual conversion of results, the same on every surface: a
+ *   number or boolean for a `String` is sent as text, and a numeric
+ *   string for an `Int` as a number. An object, or a value that
+ *   doesn't convert, is `internal`.
  * - A link, which is an entity held by a field inside another
  *   entity, is the linked entity's ID or an object with its `id`.
  *   Anything else in that object is dropped.
@@ -695,9 +700,10 @@ export interface CommandRunner {
    * Nothing has run until these pass: no handler is called and no
    * transaction opened. Then the handler runs in one transaction
    * from `tenantTransaction`, for the caller's tenant, user and
-   * declared roles, read-only for a query. The transaction commits
-   * only when the outcome is `ok`. Otherwise, `notFound` from a null
-   * entity included, nothing the handler wrote remains, with two
+   * declared roles, read-only for a query. What the handler wrote
+   * is kept only when the outcome is `ok`. Otherwise, `notFound`
+   * from a null entity included, nothing the handler wrote remains,
+   * whichever statement ends the transaction, with two
    * exceptions, both `internal`: a handler that ends the transaction
    * itself, and a connection lost during the commit, when all of it
    * may remain.
