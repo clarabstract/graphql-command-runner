@@ -254,7 +254,10 @@ A handler is called with `{ args, tx, caller }`.
   `internal`, and what it wrote may remain. To carry on after a failed query,
   run that query in `tx.savepoint()`. The call waits for a query the handler
   sent but didn't wait for, at most 5 seconds; past that the call is
-  `internal` and its connection is ended. Once the handler has settled, `tx`
+  `internal` and the runner ends its connection from a one-off connection of
+  its own. That needs Postgres 14 or later and a free connection slot for the
+  login; when it can't, the log's error has the cause
+  `ERR_CONNECTION_NOT_ENDED`. Once the handler has settled, `tx`
   is closed: a query sent through it then fails with code `ERR_CALL_OVER`.
   This covers `tx`'s documented methods; code that reaches into postgres.js's
   internals can get past it.

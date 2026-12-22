@@ -76,15 +76,19 @@ interface AdmittedCall {
 const HANDLER_WAIT_MS = 5000;
 /** How long it waits for a connection of its own to end the one a handler left work running on. */
 const END_CONNECTION_WAIT_MS = 2000;
+/** How long Postgres waits for the backend to go: less than the above, which also covers connecting. */
+const BACKEND_EXIT_WAIT_MS = 1500;
 
 /** Which server connection, and which transaction on it, a call runs in. */
 interface Backend {
   readonly pid: number;
-  /** As text, to compare with Postgres's own without losing precision. */
+  /** Microseconds since the epoch, as text, to compare with Postgres's own without losing precision. */
   readonly backendStart: string;
   readonly xactStart: string;
 }
-const BACKEND_SQL = 'SELECT pid, backend_start::text AS started, xact_start::text AS began FROM pg_stat_activity WHERE pid = pg_backend_pid()';
+// Microseconds since the epoch, as text: the same in every session, whatever its time zone or date style.
+const micros = (column: string) => `(extract(epoch from ${column}) * 1000000)::bigint::text`;
+const BACKEND_SQL = `SELECT pid, ${micros('backend_start')} AS started, ${micros('xact_start')} AS began FROM pg_stat_activity WHERE pid = pg_backend_pid()`;
 
 /** The `Backend` from the second result of `SAVEPOINT …; ${BACKEND_SQL}`, if it is there. */
 function backendOf(results: unknown): Backend | null {
@@ -293,24 +297,30 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
    * the pool may have none free, and one queued there could run late. It ends the backend only while it is
    * still in the same transaction, so it never ends another call's, and waits until the backend has gone.
    * Gives up after `END_CONNECTION_WAIT_MS`: the call is `internal` either way. Says whether it ended it.
+   * Needs Postgres 14 or later, for `pg_terminate_backend`'s wait. Never throws.
    */
   async function endConnection(backend: Backend | null): Promise<boolean> {
     if (backend === null) return false;
-    // The pool's own parsed options, which postgres.js takes as they are.
-    const own = postgres({ ...sql.options, max: 1, connect_timeout: END_CONNECTION_WAIT_MS / 1000 } as unknown as postgres.Options<{}>);
+    let own: postgres.Sql | undefined;
     let timer: NodeJS.Timeout | undefined;
     try {
+      // The pool's own parsed options, which postgres.js takes as they are.
+      own = postgres({ ...sql.options, max: 1, connect_timeout: END_CONNECTION_WAIT_MS / 1000, fetch_types: false, onnotice: () => {} } as unknown as postgres.Options<{}>);
       const ending = own`
-        select pg_terminate_backend(pid, ${END_CONNECTION_WAIT_MS}) as ended from pg_stat_activity
-        where pid = ${backend.pid} and backend_start::text = ${backend.backendStart} and xact_start::text = ${backend.xactStart}`.then(
+        select pg_terminate_backend(pid, ${BACKEND_EXIT_WAIT_MS}) as ended from pg_stat_activity
+        where pid = ${backend.pid}
+          and (extract(epoch from backend_start) * 1000000)::bigint::text = ${backend.backendStart}
+          and (extract(epoch from xact_start) * 1000000)::bigint::text = ${backend.xactStart}`.then(
         (rows) => rows[0]?.['ended'] === true,
         () => false,
       );
       const late = new Promise<false>((resolve) => (timer = setTimeout(resolve, END_CONNECTION_WAIT_MS, false)));
       return await Promise.race([ending, late]);
+    } catch {
+      return false;
     } finally {
       clearTimeout(timer);
-      void own.end({ timeout: 0 }).catch(() => {});
+      void own?.end({ timeout: 0 }).catch(() => {});
     }
   }
 

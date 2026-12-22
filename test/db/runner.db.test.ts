@@ -439,13 +439,16 @@ describe('the runner against Postgres', () => {
           const handlers = {
             async addNote({ tx, args }: { tx: any; args: Record<string, unknown> }) {
               const [row] = await tx`insert into note (id, body, colour) values (${newId()}, ${args['body'] as string}, 'red') returning id, body, author_id`;
+              // A session setting that outlives the call: what the runner compares must not depend on it.
+              if (args['body'] === 'zone on one') await tx.unsafe("set time zone 'Asia/Tokyo'");
               if (args['body'] === 'copy on one') (await tx`copy unlogged_note (body) from stdin`.writable()).write('half\n');
               return { note: { id: row.id, body: row.body, colour: 'RED', authorId: row.author_id } };
             },
           };
           const runner = await notes.start(handlers, { sql });
+          assert.equal((await runner.execute({ document: ADD, variables: { body: 'zone on one' }, caller: alice })).outcome, 'ok');
           assert.equal((await runner.execute({ document: ADD, variables: { body: 'copy on one' }, caller: alice })).outcome, 'internal');
-          assert.equal(lastRecord().errors[0]!.code, 'handler_left_work_running');
+          assert.deepEqual(lastRecord().errors.map((e) => e.code), ['handler_left_work_running']);
           assert.ok(await allIdle(), 'no connection is left in its COPY');
           assert.equal((await runner.execute({ document: ADD, variables: { body: 'next on one' }, caller: alice })).outcome, 'ok');
           assert.equal(await notes.stored('copy on one'), 0);

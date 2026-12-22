@@ -63,6 +63,15 @@ export class InvalidCallerError extends Error {
   }
 }
 
+/** The cause of a `HandlerWorkError` when the runner couldn't end the connection. */
+export class ConnectionNotEndedError extends Error {
+  override readonly name = 'ConnectionNotEndedError';
+  readonly code = 'ERR_CONNECTION_NOT_ENDED';
+  constructor() {
+    super("The runner couldn't end the connection a handler left work running on.");
+  }
+}
+
 /** A handler left a query unsettled past the runner's wait. Logged with the code `handler_left_work_running`. */
 export class HandlerWorkError extends Error {
   override readonly name = 'HandlerWorkError';
@@ -73,6 +82,8 @@ export class HandlerWorkError extends Error {
     super(
       `A query the handler sent was still unsettled ${waitedMs} ms after the handler settled; ` +
         (connectionEnded ? 'its connection was ended.' : 'its connection could not be ended.'),
+      // A cause with a code of its own, so that the log says so: a `FailureRecord` keeps codes, not messages.
+      connectionEnded ? undefined : { cause: new ConnectionNotEndedError() },
     );
     this.connectionEnded = connectionEnded;
   }
