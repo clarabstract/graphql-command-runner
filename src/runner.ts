@@ -16,6 +16,7 @@ import type { TransactionSql } from 'postgres';
 import { checkCaller, type CheckedCaller } from './caller.ts';
 import { checkDocument, type CheckedDocument } from './documents.ts';
 import { BadInputError, ServiceDefinitionError } from './errors.ts';
+import { handlerTransaction } from './handler-tx.ts';
 import { failureRecord, logSafely, logToConsole } from './failure-record.ts';
 import { IDEMPOTENCY_KEY, claimKey, keyedCall, rememberResult, type KeyedCall } from './idempotency.ts';
 import { decodeArguments, decodeInput, keyProblem } from './inputs.ts';
@@ -277,15 +278,20 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
           return { outcome: 'ok', result, response: respond(result) };
         }
 
+        // The handler's own view of the transaction. Once its function settles, the
+        // runner waits for every query it started, and nothing it starts later is sent.
+        const handlerTx = handlerTransaction(tx);
         let value: unknown;
         try {
-          value = await operation.handler({ args, tx, caller: { userId, tenantId, roles: [...roles] } });
+          value = await operation.handler({ args, tx: handlerTx.tx, caller: { userId, tenantId, roles: [...roles] } });
         } catch (error) {
+          await handlerTx.close();
           if (!(error instanceof BadInputError)) throw error;
           const refused = refusal('badInput', String(error.message));
           await undoIfStillOpen(tx, savepoint);
           throw new RolledBack(refused);
         }
+        await handlerTx.close();
 
         if (operation.nullIsNotFound && (value === null || value === undefined)) {
           const errors = [{ __typename: NOT_FOUND_TYPENAME, message: NOT_FOUND_MESSAGE }] as const;
@@ -294,8 +300,7 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
           // This resolves, where the other refusals reject, so that tenantTransaction
           // makes its closing checks: a null after a failed query is a failure. What
           // it then commits holds none of the handler's writes: everything was undone
-          // above, and no table can be written since. Read-only doesn't stop a late
-          // NOTIFY or a session-level setting.
+          // above, and nothing the handler starts later is sent.
           return nothing;
         }
 

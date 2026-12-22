@@ -221,7 +221,7 @@ describe('the runner against Postgres', () => {
       return then();
     };
     const cases = [
-      ['when it found nothing', 'touchNote', `mutation { touchNote(id: "${newWireId()}") { id } }`, () => null, 'internal'],
+      ['when it found nothing', 'touchNote', `mutation { touchNote(id: "${newWireId()}") { id } }`, () => null, 'notFound'],
       [
         'when it refused its arguments',
         'touchNote',
@@ -264,6 +264,75 @@ describe('the runner against Postgres', () => {
     const answer = await runner.execute({ document: `mutation { touchNote(id: "${newWireId()}") { id } }`, caller: alice });
     assert.equal(answer.outcome, 'notFound');
     assert.equal(await notes.stored('own savepoint'), 0);
+  });
+
+  describe('once the handler has settled', () => {
+    const schema = `${fixtureDefinition('notes').schema}
+      extend type Mutation { touchNote(id: ID!): Note @effect(kind: WRITE) @allow(roles: [MEMBER]) }`;
+    const touch = `mutation { touchNote(id: "${newWireId()}") { id } }`;
+    const unlogged = async () => (await notes.superuser`select count(*)::int as n from unlogged_note`)[0]!['n'];
+
+    before(async () => {
+      // A table with no tenant column, which a late write after a COMMIT could reach in autocommit.
+      await notes.db.migrate(`CREATE TABLE unlogged_note (body text); GRANT SELECT, INSERT ON unlogged_note TO ${ROLES.service};`);
+    });
+
+    it('waits for a query the handler started, and sends none it starts later', async () => {
+      const seen: unknown[] = [];
+      const runner = await notes.start({
+        async addNote({ args, tx }) {
+          const [row] = await tx`insert into note (id, body, colour) values (${newId()}, ${args['body'] as string}, 'red') returning id, body, author_id`;
+          // Started, not waited for: the call waits for it. What follows it is started after the handler settled.
+          void tx`select pg_sleep(0.2)`
+            .then(() => tx`insert into note (id, body, colour) values (${newId()}, 'started late', 'red')`)
+            .catch((error: unknown) => seen.push(error));
+          return { note: { id: row!['id'], body: row!['body'], colour: 'RED', authorId: row!['author_id'] } };
+        },
+      });
+      const began = performance.now();
+      const answer = await runner.execute({ document: ADD, variables: { body: 'waited for' }, caller: alice });
+      assert.equal(answer.outcome, 'ok');
+      assert.ok(performance.now() - began >= 190, 'the call waited for the slow query');
+      assert.equal(await notes.stored('waited for'), 1);
+      assert.equal(await notes.stored('started late'), 0);
+      assert.equal(seen.length, 1);
+      assert.equal((seen[0] as { code?: unknown }).code, 'ERR_CALL_OVER');
+    });
+
+    const ends = [
+      ['returns a result', 'ok', ADD, async (tx: any) => {
+        const [row] = await tx`insert into note (id, body, colour) values (${newId()}, 'kept', 'red') returning id, body, author_id`;
+        return { note: { id: row.id, body: row.body, colour: 'RED', authorId: row.author_id } };
+      }],
+      ['finds nothing', 'notFound', touch, () => null],
+      ['refuses its arguments', 'badInput', touch, () => {
+        throw new BadInputError('No.');
+      }],
+      ['returns a declared error', 'declaredError', ADD, () => taken],
+    ] as const;
+    for (const [what, outcome, document, end] of ends) {
+      it(`sends none of the SQL it leaves behind, a COMMIT and a write included, when it ${what}`, async () => {
+        const late: Promise<unknown>[] = [];
+        const handler = async ({ tx }: { tx: any }) => {
+          // Made now, sent once the handler has settled.
+          const made = [tx.unsafe('COMMIT'), tx`insert into unlogged_note values ('late')`];
+          const result = (async () => end(tx))();
+          void result.catch(() => {}).finally(() => setImmediate(() => {
+            const later = [() => tx`insert into unlogged_note values ('later')`, () => tx.savepoint((s: any) => s`select 1`), () => tx.notify('late', 'x')];
+            for (const send of [...made.map((query) => () => query), ...later]) {
+              late.push(Promise.resolve().then(send).then(() => 'sent', (error: { code?: unknown }) => error.code));
+            }
+          }));
+          return result;
+        };
+        const runner = await notes.start({ touchNote: handler, addNote: handler }, { schema });
+        const answer = await runner.execute({ document, variables: { body: 'x' }, caller: alice });
+        assert.equal(answer.outcome, outcome);
+        while (late.length < 5) await new Promise((resolve) => setImmediate(resolve));
+        assert.deepEqual(await Promise.all(late), Array(5).fill('ERR_CALL_OVER'));
+        assert.equal(await unlogged(), 0);
+      });
+    }
   });
 
   describe('when a query failed and the handler hid it', () => {

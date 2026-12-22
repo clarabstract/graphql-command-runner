@@ -252,7 +252,10 @@ A handler is called with `{ args, tx, caller }`.
   tenant and read-only for a query. Do all SQL through it. Never end it
   (no SQL `COMMIT` or `ROLLBACK`, no `tx.rollback()`): the call is then
   `internal`, and what it wrote may remain. To carry on after a failed query,
-  run that query in `tx.savepoint()`.
+  run that query in `tx.savepoint()`. The call waits for a query the handler
+  sent but didn't wait for. Once the handler has settled, `tx` is closed: a
+  query sent through it then fails with code `ERR_CALL_OVER` and never
+  reaches the database.
 - `caller`: `{ userId, tenantId, roles }`, a copy for this call. IDs are
   UUIDs. `roles` holds only roles the schema's `Role` enum declares.
 

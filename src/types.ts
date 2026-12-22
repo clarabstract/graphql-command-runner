@@ -118,7 +118,9 @@ export interface HandlerContext<Args = Record<string, unknown>> {
    * it is `internal`, never `notFound`.
    * Never end it, with SQL or with `tx.rollback()`: the call is then
    * `internal` whatever the handler reports, and what it wrote may
-   * remain.
+   * remain. A query the handler made but didn't wait for still
+   * counts, and the call waits for it. A query sent after the
+   * handler has settled is refused.
    */
   readonly tx: TransactionSql;
   /**
@@ -726,6 +728,17 @@ export interface CommandRunner {
    * stopped the check. A transaction that a failed query has aborted
    * is still the one the runner opened, so this check never makes
    * such a call `internal`.
+   *
+   * **What a handler sends after it has settled.** The handler gets a
+   * `tx` that the runner closes, not the transaction itself. When the
+   * handler's function settles, whatever the outcome, `ok` included,
+   * the runner waits until every query the handler made on that `tx`,
+   * or on a savepoint taken from it, has settled. It then closes it,
+   * before its own check and before pg-tenant-guard's. A closed `tx`
+   * refuses a query at the moment it would be sent, not only when it
+   * is made, so a query made earlier and sent later is refused too,
+   * and never reaches the database. So no SQL from the handler runs
+   * after the runner's check, or after the guard's.
    *
    * A document whose one root field is `__schema`, `__type` or
    * `__typename` is introspection. It skips steps 2 and 3, opens no
