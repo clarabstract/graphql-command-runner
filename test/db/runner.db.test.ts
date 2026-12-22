@@ -299,6 +299,82 @@ describe('the runner against Postgres', () => {
       assert.equal((seen[0] as { code?: unknown }).code, 'ERR_CALL_OVER');
     });
 
+    const addWith = (body: (tx: any) => Promise<void>) => ({
+      async addNote({ tx, args }: { tx: any; args: Record<string, unknown> }) {
+        await body(tx);
+        const [row] = await tx`insert into note (id, body, colour) values (${newId()}, ${args['body'] as string}, 'red') returning id, body, author_id`;
+        return { note: { id: row.id, body: row.body, colour: 'RED', authorId: row.author_id } };
+      },
+    });
+
+    it('finishes a call whose handler read a cursor with for await', async () => {
+      const runner = await notes.start(
+        addWith(async (tx) => {
+          for await (const rows of tx`select generate_series(1, 5) as n`.cursor(2)) assert.ok(rows.length > 0);
+          for await (const rows of tx`select generate_series(1, 5) as n`.cursor(2)) if (rows.length) break;
+        }),
+      );
+      assert.equal((await runner.execute({ document: ADD, variables: { body: 'after a cursor' }, caller: alice })).outcome, 'ok');
+    });
+
+    it('sends a notification the handler did not wait for', async () => {
+      const heard: string[] = [];
+      const listening = await notes.superuser.listen('handler_note', (payload) => heard.push(payload));
+      try {
+        const runner = await notes.start(
+          addWith(async (tx) => {
+            void tx.notify('handler_note', 'sent');
+          }),
+        );
+        assert.equal((await runner.execute({ document: ADD, variables: { body: 'notified' }, caller: alice })).outcome, 'ok');
+        for (let i = 0; i < 50 && heard.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.deepEqual(heard, ['sent']);
+      } finally {
+        await listening.unlisten();
+      }
+    });
+
+    it('raises no unhandled rejection for SQL refused after the handler settled', async () => {
+      const unhandled: unknown[] = [];
+      const record = (reason: unknown) => unhandled.push(reason);
+      process.on('unhandledRejection', record);
+      try {
+        let send!: () => void;
+        const runner = await notes.start(
+          addWith(async (tx) => {
+            send = () => {
+              tx`select 1`.execute();
+              void tx.savepoint((s: any) => s`select 1`);
+              void tx.rollback();
+              void tx.notify('handler_note', 'late');
+            };
+          }),
+        );
+        assert.equal((await runner.execute({ document: ADD, variables: { body: 'refused quietly' }, caller: alice })).outcome, 'ok');
+        send();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        assert.deepEqual(unhandled, []);
+      } finally {
+        process.off('unhandledRejection', record);
+      }
+    });
+
+    it('waits for a COPY the handler left open before going on', async () => {
+      const runner = await notes.start({
+        async addNote({ tx, args }: { tx: any; args: Record<string, unknown> }) {
+          const [row] = await tx`insert into note (id, body, colour) values (${newId()}, ${args['body'] as string}, 'red') returning id, body, author_id`;
+          const stream = await tx`copy unlogged_note (body) from stdin`.writable();
+          setTimeout(() => stream.end('copied\n'), 100);
+          return { note: { id: row.id, body: row.body, colour: 'RED', authorId: row.author_id } };
+        },
+      });
+      const began = performance.now();
+      assert.equal((await runner.execute({ document: ADD, variables: { body: 'after a copy' }, caller: alice })).outcome, 'ok');
+      assert.ok(performance.now() - began >= 90, 'the call waited for the COPY');
+      assert.equal((await notes.superuser`select count(*)::int as n from unlogged_note where body = 'copied'`)[0]!['n'], 1);
+      await notes.superuser`delete from unlogged_note`;
+    });
+
     const ends = [
       ['returns a result', 'ok', ADD, async (tx: any) => {
         const [row] = await tx`insert into note (id, body, colour) values (${newId()}, 'kept', 'red') returning id, body, author_id`;
