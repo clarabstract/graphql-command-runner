@@ -736,10 +736,16 @@ export interface CommandRunner {
    * the runner waits until every query the handler made on that `tx`,
    * or on a savepoint taken from it, has settled. It waits at most 5
    * seconds. If a query is still unsettled then, the call is
-   * `internal`, logged with the code `handler_left_work_running`, and
-   * the runner ends its connection rather than return it to the pool,
-   * so the transaction is rolled back and nothing the connection held
-   * reaches another call. Otherwise it then closes the `tx`, before
+   * `internal`, logged with the code `handler_left_work_running`. The
+   * runner never returns that connection to the pool for another
+   * call. It ends it in the first of these ways that works: by
+   * closing the connection from its own side, which Postgres takes as
+   * a rollback; by a cancel request, which needs no connection slot,
+   * and then a `ROLLBACK` and a close; or by ending the server
+   * process from another connection. If none works, the connection
+   * stays held and unused, and the failure is logged with the code
+   * `ERR_CONNECTION_NOT_ENDED`. The call is `internal` in every case.
+   * Otherwise it then closes the `tx`, before
    * its own check and before pg-tenant-guard's. A closed `tx` refuses
    * a query at the moment it would be sent, not only when it is made,
    * so a query made earlier and sent later is refused too. This holds

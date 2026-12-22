@@ -26,6 +26,9 @@ The runner adds the
 not repeat them. Entity specs follow the
 [entity spec format](https://github.com/clarabstract/spec-component/blob/v0.3/references/entity-spec-format.md).
 
+Requirements: Node.js 22.15 or later, and PostgreSQL 15 or later, which the
+startup check enforces through pg-tenant-guard.
+
 Types and rules are documented in the package's `.d.ts` files (start at
 `dist/index.d.ts`). This README is the short version. Where the two differ,
 the type documentation wins.
@@ -254,10 +257,10 @@ A handler is called with `{ args, tx, caller }`.
   `internal`, and what it wrote may remain. To carry on after a failed query,
   run that query in `tx.savepoint()`. The call waits for a query the handler
   sent but didn't wait for, at most 5 seconds; past that the call is
-  `internal` and the runner ends its connection from a one-off connection of
-  its own. That needs Postgres 14 or later and a free connection slot for the
-  login; when it can't, the log's error has the cause
-  `ERR_CONNECTION_NOT_ENDED`. Once the handler has settled, `tx`
+  `internal` and the runner ends its connection, never returning it to the
+  pool: it closes it from its own side, or failing that ends the server
+  process from a one-off connection. When neither works, the log's error has
+  the cause `ERR_CONNECTION_NOT_ENDED`. Once the handler has settled, `tx`
   is closed: a query sent through it then fails with code `ERR_CALL_OVER`.
   This covers `tx`'s documented methods; code that reaches into postgres.js's
   internals can get past it.

@@ -90,6 +90,31 @@ interface Backend {
 const micros = (column: string) => `(extract(epoch from ${column}) * 1000000)::bigint::text`;
 const BACKEND_SQL = `SELECT pid, ${micros('backend_start')} AS started, ${micros('xact_start')} AS began FROM pg_stat_activity WHERE pid = pg_backend_pid()`;
 
+/** The client side of a connection, as postgres.js 4.1.1 keeps it on each query it sends. Not public API. */
+interface ClientConnection {
+  destroy(error: Error): void;
+}
+
+/** The connection a sent query went out on, if postgres.js says. */
+function connectionOf(query: unknown): ClientConnection | null {
+  const connection = (query as { connection?: { destroy?: unknown } } | null)?.connection;
+  return connection && typeof connection.destroy === 'function' ? (connection as ClientConnection) : null;
+}
+
+/**
+ * Closes a connection from the runner's side. Postgres rolls back the transaction of a client that has gone,
+ * and postgres.js never hands a closed connection out again. Needs no connection slot. Says whether it could.
+ */
+function closeConnection(connection: ClientConnection | null): boolean {
+  if (connection === null) return false;
+  try {
+    connection.destroy(new Error('The runner closed this connection: a handler left work running on it.'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The `Backend` from the second result of `SAVEPOINT …; ${BACKEND_SQL}`, if it is there. */
 function backendOf(results: unknown): Backend | null {
   const row = Array.isArray(results) ? (results[1] as Record<string, unknown>[] | undefined)?.[0] : undefined;
@@ -335,12 +360,14 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
       const done = tenantTransaction(sql, scope, async (tx): Promise<ExecuteResult> => {
         const savepoint = newSavepoint();
         // The server's own ID for this connection and transaction, in the same round trip: a pooler's would be another.
-        const backend = backendOf(await tx.unsafe(`SAVEPOINT ${savepoint}; ${BACKEND_SQL}`));
+        const marker = tx.unsafe(`SAVEPOINT ${savepoint}; ${BACKEND_SQL}`);
+        const backend = backendOf(await marker);
+        const connection = connectionOf(marker);
         /** Closes the handler's `tx` once what it sent has settled, or ends the connection when that takes too long. */
         const closeHandlerTx = async (handlerTx: HandlerTransaction): Promise<void> => {
           if (await handlerTx.close(HANDLER_WAIT_MS)) return;
           leftRunning = true;
-          const error = new HandlerWorkError(HANDLER_WAIT_MS, await endConnection(backend));
+          const error = new HandlerWorkError(HANDLER_WAIT_MS, closeConnection(connection) || (await endConnection(backend)));
           abandon(error);
           throw error;
         };
