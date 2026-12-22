@@ -104,9 +104,9 @@ properties:
 
 Database setup, run once by the deployment as the role that owns the tables.
 The table's policies take the tenant from `app.tenant_id`, which the runner
-sets for each transaction. The setup also makes the idempotency key table and
-grants the login what it needs on it: that part is the deployment setup's, not
-the service's own migrations'.
+sets for each transaction. In this example one script makes the service's own
+table too. Whatever makes that one, the idempotency key table and the login's
+grant on it are the deployment setup's, not the service's own migrations'.
 
 The service's login must not own the tables, and must not be able to create
 temporary tables, which Postgres lets every login do by default. The database's
@@ -492,7 +492,8 @@ for (const operation of service.operations) {
   `IDEMPOTENCY_KEY_TABLE_SQL` and the grants.
 - **It doesn't authenticate.** It trusts the `Caller` it is given, and checks
   only its form. A request whose tenant the token check can't settle never
-  becomes a `Caller`: the token check refuses it as `badInput`. An empty `roles` or `scopes` grants nothing.
+  becomes a `Caller`: the token check refuses it as `badInput`. An empty
+  `roles` or `scopes` grants nothing.
 - **It doesn't send anything.** Codes, bodies, methods and media types belong
   to the surface.
 - **A connection lost during commit** can leave a call's writes in place while

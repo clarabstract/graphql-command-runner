@@ -247,6 +247,25 @@ describe('the runner against Postgres', () => {
     }
   });
 
+  it("undoes a handler's writes when it found nothing, whatever savepoints it made", async () => {
+    const schema = `${fixtureDefinition('notes').schema}
+      extend type Mutation { touchNote(id: ID!): Note @effect(kind: WRITE) @allow(roles: [MEMBER]) }`;
+    const runner = await notes.start(
+      {
+        async touchNote({ tx }) {
+          await tx`insert into note (id, body, colour) values (${newId()}, 'own savepoint', 'red')`;
+          // The name the runner once used for its own.
+          await tx.unsafe('SAVEPOINT graphql_command_runner_start');
+          return null;
+        },
+      },
+      { schema },
+    );
+    const answer = await runner.execute({ document: `mutation { touchNote(id: "${newWireId()}") { id } }`, caller: alice });
+    assert.equal(answer.outcome, 'notFound');
+    assert.equal(await notes.stored('own savepoint'), 0);
+  });
+
   describe('when a query failed and the handler hid it', () => {
     const hiding = (then: () => unknown) => {
       const handler = async ({ tx }: { tx: any }) => {

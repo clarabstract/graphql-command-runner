@@ -10,6 +10,7 @@ import {
   type ExecutionResult,
   type GraphQLInputType,
 } from 'graphql';
+import { randomBytes } from 'node:crypto';
 import { TenantTransactionError, tenantTransaction } from 'pg-tenant-guard';
 import type { TransactionSql } from 'postgres';
 import { checkCaller, type CheckedCaller } from './caller.ts';
@@ -70,11 +71,11 @@ interface AdmittedCall {
   readonly respond: (result: JsonValue) => GraphQLResponse;
 }
 
-// One fixed name: it is set before the handler runs, and goes with the transaction it was set in.
-const SAVEPOINT = 'graphql_command_runner_start';
+/** A savepoint name for one call, which no handler can know in advance and so make its own. */
+const newSavepoint = () => `graphql_command_runner_${randomBytes(16).toString('hex')}`;
 
 /**
- * Undoes everything since the call's savepoint, the claim of its key
+ * Undoes everything since the call's `savepoint`, the claim of its key
  * included, and so proves the transaction is still the one the runner opened:
  * no other has that savepoint. It works in one that a failed query aborted.
  * The transaction is read-only from then on, so a write the handler left
@@ -84,9 +85,9 @@ const SAVEPOINT = 'graphql_command_runner_start';
  * Throws a `TenantTransactionError` when the transaction is another or none,
  * and whatever stopped the statement when that settles neither.
  */
-async function undoIfStillOpen(tx: TransactionSql): Promise<void> {
+async function undoIfStillOpen(tx: TransactionSql, savepoint: string): Promise<void> {
   try {
-    await tx.unsafe(`ROLLBACK TO SAVEPOINT ${SAVEPOINT}; RELEASE SAVEPOINT ${SAVEPOINT}; SET TRANSACTION READ ONLY`);
+    await tx.unsafe(`ROLLBACK TO SAVEPOINT ${savepoint}; RELEASE SAVEPOINT ${savepoint}; SET TRANSACTION READ ONLY`);
   } catch (error) {
     const code = (error as { code?: unknown } | null)?.code;
     // No transaction, no such savepoint in it, or one ended through postgres.js's own `tx.rollback()`.
@@ -265,7 +266,8 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
     const scope = { tenantId, userId, roles, readOnly: operation.kind === 'query', schemas };
     try {
       return await tenantTransaction(sql, scope, async (tx): Promise<ExecuteResult> => {
-        await tx.unsafe(`SAVEPOINT ${SAVEPOINT}`);
+        const savepoint = newSavepoint();
+        await tx.unsafe(`SAVEPOINT ${savepoint}`);
         const earlier = keyed && (await claimKey(tx, keyed));
         if (earlier) {
           if (earlier.hash !== keyed.hash) {
@@ -281,17 +283,19 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
         } catch (error) {
           if (!(error instanceof BadInputError)) throw error;
           const refused = refusal('badInput', String(error.message));
-          await undoIfStillOpen(tx);
+          await undoIfStillOpen(tx, savepoint);
           throw new RolledBack(refused);
         }
 
         if (operation.nullIsNotFound && (value === null || value === undefined)) {
           const errors = [{ __typename: NOT_FOUND_TYPENAME, message: NOT_FOUND_MESSAGE }] as const;
           const nothing: ExecuteResult = { outcome: 'notFound', result: null, errors, response: respond(null) };
-          await undoIfStillOpen(tx);
+          await undoIfStillOpen(tx, savepoint);
           // This resolves, where the other refusals reject, so that tenantTransaction
           // makes its closing checks: a null after a failed query is a failure. What
-          // it then commits is empty: everything was undone above, and nothing can be written since.
+          // it then commits holds none of the handler's writes: everything was undone
+          // above, and no table can be written since. Read-only doesn't stop a late
+          // NOTIFY or a session-level setting.
           return nothing;
         }
 
@@ -301,7 +305,7 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
           const errors: [DeclaredErrorValue, ...DeclaredErrorValue[]] = [first, ...rest];
           const outcome = first.__typename === NOT_FOUND_TYPENAME ? 'notFound' : 'declaredError';
           const refused: ExecuteResult = { outcome, result, errors, response: respond(result) };
-          await undoIfStillOpen(tx);
+          await undoIfStillOpen(tx, savepoint);
           throw new RolledBack(refused);
         }
         const answer: ExecuteResult = { outcome: 'ok', result, response: respond(result) };
