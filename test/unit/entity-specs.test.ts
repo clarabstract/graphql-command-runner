@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from 'graphql';
 import { createCommandRunner, describeService, ServiceDefinitionError, type ServiceCheck, type ServiceDefinition, type ServiceProblem } from '../../src/index.ts';
-import { definitionOf, entitySpec } from '../support/definitions.ts';
+import { definitionOf, entitySpec, returningLabels } from '../support/definitions.ts';
 import { fakeSql } from '../support/fake-sql.ts';
 
 const R = '@allow(roles: [MEMBER])';
@@ -27,8 +27,9 @@ function problemsOf(definition: ServiceDefinition): readonly ServiceProblem[] {
   }
 }
 
-/** Refused with exactly these problems, by describeService and by createCommandRunner. */
-async function refused(definition: ServiceDefinition, expected: readonly Pair[]) {
+/** Refused with exactly these problems, by describeService and by createCommandRunner. Every label is returned: entity-labels.test.ts has the checks of labels. */
+async function refused(given: ServiceDefinition, expected: readonly Pair[]) {
+  const definition = returningLabels(given);
   const want = pairsOf(expected.map(([check, object]) => ({ check, object })));
   assert.deepEqual(pairsOf(problemsOf(definition)), want);
   const { sql, transactions } = fakeSql();
@@ -49,7 +50,7 @@ function handlersFor(schema: string) {
   return out;
 }
 
-const accepted = (definition: ServiceDefinition) => assert.ok(describeService(definition));
+const accepted = (definition: ServiceDefinition) => assert.ok(describeService(returningLabels(definition)));
 
 const spec = (path: string) => `@spec(path: "${path}")`;
 
@@ -60,8 +61,8 @@ describe('object_type_without_spec', () => {
   });
 
   it('refuses a @spec whose path is neither an entity nor a value type', async () => {
-    for (const path of ['entities.x.properties.y', 'scalars.x', 'value-types', 'value-types.', 'value-types.Foo', 'value-types.a--b', 'Entities.x', 'entities.x.rules.y', 'pkg:entities.x']) {
-      await refused(definitionOf(`${PING} type Odd @spec(path: "${path}") { x: Int }`, { x: [], other: [] }), [['object_type_without_spec', 'Odd']]);
+    for (const path of ['entities.x.properties.p', 'scalars.x', 'value-types', 'value-types.', 'value-types.Foo', 'value-types.a--b', 'Entities.x', 'entities.x.rules.y', 'pkg:entities.x']) {
+      await refused(definitionOf(`${PING} type Odd @spec(path: "${path}") { x: Int }`, { x: ['p'], other: [] }), [['object_type_without_spec', 'Odd']]);
     }
     await refused(definitionOf(`${PING} type Odd @spec(serves: ["pkg:requirements.a.b"]) { x: Int }`), [['object_type_without_spec', 'Odd']]);
   });
@@ -123,6 +124,7 @@ describe('object_type_without_spec', () => {
 });
 
 describe('entity_spec_invalid', () => {
+  const HEAD = 'entity: x\ndescription: An x.\nlabel: "{properties.p}"\n';
   const withSpecs = (...entitySpecs: string[]): ServiceDefinition => ({ ...definitionOf(PING), entitySpecs });
 
   it('refuses text that is not YAML, by its index in entitySpecs', async () => {
@@ -132,7 +134,7 @@ describe('entity_spec_invalid', () => {
   });
 
   it('refuses several YAML documents in one text', async () => {
-    await refused(withSpecs(`${entitySpec('a', {})}\n---\n${entitySpec('b', {})}`), [['entity_spec_invalid', 'entitySpecs[0]']]);
+    await refused(withSpecs('entity: a\n---\nentity: b\n'), [['entity_spec_invalid', 'entitySpecs[0]']]);
   });
 
   it('refuses a spec that names no entity, by its index', async () => {
@@ -147,9 +149,9 @@ describe('entity_spec_invalid', () => {
 
   it('refuses a property with a sensitivity the format does not have, null included', async () => {
     for (const level of ['top-secret', 'NONE', '5', '""', '[none]', 'null', '~', 'true']) {
-      await refused(withSpecs(`entity: x\nproperties:\n  p:\n    type: short-text\n    sensitivity: ${level}\n`), [['entity_spec_invalid', 'entities.x']]);
+      await refused(withSpecs(`${HEAD}properties:\n  p:\n    type: short-text\n    sensitivity: ${level}\n`), [['entity_spec_invalid', 'entities.x']]);
     }
-    await refused(withSpecs(`entity: x\nproperties:\n  p:\n    type: short-text\n    sensitivity:\n`), [['entity_spec_invalid', 'entities.x']]);
+    await refused(withSpecs(`${HEAD}properties:\n  p:\n    type: short-text\n    sensitivity:\n`), [['entity_spec_invalid', 'entities.x']]);
   });
 
   it('takes a property with no sensitivity key, and each of the levels the format has below sensitive', async () => {
@@ -164,7 +166,7 @@ describe('entity_spec_invalid', () => {
 
   it('sees a sensitivity brought in by a YAML merge key', async () => {
     const merged = (level: string) =>
-      `entity: x\nshared: &shared\n  type: short-text\n  sensitivity: ${level}\nproperties:\n  p:\n    <<: *shared\n  q:\n    type: short-text\n`;
+      `${HEAD}shared: &shared\n  type: short-text\n  sensitivity: ${level}\nproperties:\n  p:\n    <<: *shared\n  q:\n    type: short-text\n`;
     await refused(withSpecs(merged('secret')), [['property_too_sensitive', 'entities.x.properties.p']]);
     await refused(withSpecs(merged('sensitive')), [['property_too_sensitive', 'entities.x.properties.p']]);
     await refused(withSpecs(merged('unheard-of')), [['entity_spec_invalid', 'entities.x']]);
@@ -172,8 +174,8 @@ describe('entity_spec_invalid', () => {
   });
 
   it('refuses properties that are not a mapping', async () => {
-    await refused(withSpecs('entity: x\nproperties: [a, b]\n'), [['entity_spec_invalid', 'entities.x']]);
-    await refused(withSpecs('entity: x\nproperties:\n  p: text\n'), [['entity_spec_invalid', 'entities.x']]);
+    await refused(withSpecs(`${HEAD}properties: [a, b]\n`), [['entity_spec_invalid', 'entities.x']]);
+    await refused(withSpecs(`${HEAD}properties:\n  p: text\n`), [['entity_spec_invalid', 'entities.x']]);
   });
 });
 
@@ -209,7 +211,7 @@ describe('entity_spec_missing', () => {
   it('does not refuse a reference with a colon, which is to another package’s or a solution’s item', async () => {
     accepted(
       definitionOf(
-        `type Query { ping: Int ${R} @spec(serves: ["room-booking:requirements.access.two-roles"], applies: ["other-package:entities.elsewhere.definitions.d"], creates: ["pkg:entities.far"]) }
+        `type Query { ping: Int ${R} @spec(serves: ["room-booking:requirements.access.two-roles"], applies: ["other-package:entities.elsewhere.definitions.d"], enforces: ["pkg:entities.far.identity"]) }
          scalar Email @spec(path: "contact-formats:scalars.email")`,
       ),
     );
@@ -278,10 +280,10 @@ describe('entity_field_without_property', () => {
 
   it('does not report an entity that entity_spec_invalid already names', async () => {
     await refused(
-      build(type('extra: Int'), ['entity: thing\nproperties:\n  p:\n    type: short-text\n    sensitivity: bogus\n']),
+      build(type('extra: Int'), ['entity: thing\ndescription: A thing.\nproperties:\n  p:\n    type: short-text\n    sensitivity: bogus\n']),
       [['entity_spec_invalid', 'entities.thing']],
     );
-    await refused(build(type('extra: Int'), ['entity: thing\nproperties: [x]\n']), [['entity_spec_invalid', 'entities.thing']]);
+    await refused(build(type('extra: Int'), ['entity: thing\ndescription: A thing.\nproperties: [x]\n']), [['entity_spec_invalid', 'entities.thing']]);
     await refused(build(type('extra: Int'), [entitySpec('thing', {}), entitySpec('thing', {})]), [['entity_spec_invalid', 'entities.thing']]);
   });
 

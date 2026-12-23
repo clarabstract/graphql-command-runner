@@ -69,6 +69,8 @@ describe('what describeService gives', () => {
     frozen(data.roles, 'roles');
     frozen(data.scopes, 'scopes');
     frozen(data.operations, 'operations');
+    frozen(data.entities, 'entities');
+    frozen(data.types, 'types');
     assert.equal(typeof schema.getQueryType, 'function');
     assert.throws(() => {
       (notes.operations as unknown as unknown[]).push(1);
@@ -105,6 +107,11 @@ describe('what describeService gives', () => {
       scope: 'notes:write',
       effect: 'WRITE',
       idempotent: false,
+      creates: [],
+      performs: [],
+      changes: [],
+      removes: [],
+      arguments: ['body', 'colour', 'idempotencyKey'].map((name) => ({ name, refersTo: null })),
     });
     const pick = ({ roles, scope, effect, idempotent, kind }: ReturnType<typeof operation>) => ({ kind, roles, scope, effect, idempotent });
     assert.deepEqual(pick(operation(notes, 'removeNote')), { kind: 'mutation', roles: ['MEMBER', 'ADMIN'], scope: 'notes:write', effect: 'DESTRUCTIVE', idempotent: false });

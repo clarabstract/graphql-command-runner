@@ -1,4 +1,4 @@
-format: https://github.com/clarabstract/spec-service/blob/v0.2/references/entity-spec-format.md
+format: https://github.com/clarabstract/spec-component/blob/v0.5/references/entity-spec-format.md
 entity: booking
 description: >
   A room held for one span of time by a member of staff. A booking
@@ -10,7 +10,8 @@ identity:
     start at the same moment: room 3.14 at 10:00 on 7 Nov is one
     booking, however many times it is asked for.
   referred-to-as: >
-    By room and start: "Room 3.14 at 10:00 on 7 Nov".
+    By room and start: "Room 3.14 Harbour at 10:00 on 7 Nov".
+label: "Room {properties.room} at {properties.start}"
 belongs-to: entities.room
 properties:
   room:

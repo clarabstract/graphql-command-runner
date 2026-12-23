@@ -132,7 +132,7 @@ describe('schema_invalid', () => {
     // names no entity, and the second of the list
     'properties: {}',
     // too sensitive
-    'entity: secrets\nproperties:\n  token:\n    type: short-text\n    sensitivity: secret\n',
+    'entity: secrets\ndescription: Secrets.\nlabel: "{properties.token}"\nproperties:\n  token:\n    type: short-text\n    sensitivity: secret\n',
   ];
   const others: Pair[] = [
     ['service_name_invalid', 'Bad Name'],
@@ -323,7 +323,7 @@ describe('several problems at once', () => {
           type Subscription @spec(path: "value-types.subscription") { s: Int }
           type Odd { q: Query }`,
         entitySpecs: [
-          'entity: item\nproperties:\n  title:\n    type: short-text\n    sensitivity: secret\n',
+          'entity: item\ndescription: An item.\nlabel: "{properties.title}"\nproperties:\n  title:\n    type: short-text\n    sensitivity: secret\n',
         ],
         documents: { broken: '{ nothing }' },
       },
@@ -526,12 +526,12 @@ describe('response_shape_unsupported', () => {
        type E @spec(path: "entities.e") { id: String! }
        extend type Query { a: A ${R} }`,
       ['a.none', 'a.nullable', 'a.many', 'a.wrong'],
-      { a: ['none', 'nullable', 'many', 'wrong'], b: ['name'], c: ['name'], d: ['name'], e: [] },
+      { a: ['none', 'nullable', 'many', 'wrong'], b: ['name'], c: ['name'], d: ['name'], e: ['name'] },
     );
   });
 
-  it('takes an entity with no id when it is the result itself, not a link', async () => {
-    await accepted(schemaOf(`${PING} type A @spec(path: "entities.a") { name: String! } extend type Query { a: A ${R} }`, { a: ['name'] }));
+  it('does not refuse an entity with no id that is the result itself, not a link, though its label needs one', async () => {
+    await refused(schemaOf(`${PING} type A @spec(path: "entities.a") { name: String! } extend type Query { a: A ${R} }`, { a: ['name'] }), [['entity_label_not_returned', 'entities.a.label']]);
   });
 
   describe('declared errors', () => {
@@ -637,7 +637,8 @@ describe('field_takes_arguments', () => {
          type Room @spec(path: "entities.room") { id: ID! big(x: Int): Int }
          type Unused @spec(path: "value-types.unused") { f(x: Int): Int }
          interface Named { f(x: Int): Int }
-         type Query { booking: Booking ${R} named(x: Int): Int ${R} }`,
+         type RoomSize @spec(path: "entities.room") { id: ID! big: Int }
+         type Query { booking: Booking ${R} named(x: Int): Int ${R} size: RoomSize ${R} }`,
         { booking: ['room'], room: ['big'] },
       ),
     );
@@ -739,7 +740,7 @@ describe('response_document_too_large', () => {
 describe('document_refused', () => {
   const schema = `type Item @spec(path: "entities.item") { id: ID! title: String! room: Room }
     type Room @spec(path: "entities.room") { id: ID! name: String! }
-    type Query { item(id: ID!, day: Date): Item ${R} items(ids: [ID!]): [Item!]! ${R} }
+    type Query { item(id: ID!, day: Date): Item ${R} items(ids: [ID!]): [Item!]! ${R} room: Room ${R} }
     type Mutation { rename(id: ID!, title: String!): Item ${W} }`;
   const entities = { item: ['title', 'room'], room: ['name'] };
   const withDocuments = (documents: { readonly [name: string]: string }): ServiceDefinition => ({ ...schemaOf(schema, entities), documents });

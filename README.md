@@ -19,12 +19,12 @@ The runner speaks no protocol and reads no HTTP. Whatever sits in front of it
 `execute` and sends back the result.
 
 The schema follows the
-[operation spec format](https://github.com/clarabstract/spec-component/blob/v0.3/references/operation-spec-format.md).
+[operation spec format](https://github.com/clarabstract/spec-component/blob/v0.5/references/operation-spec-format.md).
 The runner adds the
-[framework declarations](https://github.com/clarabstract/spec-component/blob/v0.3/references/framework-declarations.graphql)
+[framework declarations](https://github.com/clarabstract/spec-component/blob/v0.5/references/framework-declarations.graphql)
 (`@allow`, `@effect`, `@spec`, `Error`, `NotFound`), so your schema text must
 not repeat them. Entity specs follow the
-[entity spec format](https://github.com/clarabstract/spec-component/blob/v0.3/references/entity-spec-format.md).
+[entity spec format](https://github.com/clarabstract/spec-component/blob/v0.5/references/entity-spec-format.md).
 
 Requirements: Node.js 22.15 or later, and PostgreSQL 15 or later, which the
 startup check enforces through pg-tenant-guard. Set `idle_in_transaction_session_timeout`
@@ -93,12 +93,13 @@ type BodyTaken implements Error {
 `entities/note.yaml`:
 
 ```yaml
-format: https://github.com/clarabstract/spec-component/blob/v0.3/references/entity-spec-format.md
+format: https://github.com/clarabstract/spec-component/blob/v0.5/references/entity-spec-format.md
 entity: note
 description: A short text kept by one household.
 identity:
   same-when: Two notes are the same when they have the same {properties.body}.
   referred-to-as: By its text, such as "Buy milk".
+label: "{properties.body}"
 properties:
   body:
     type: long-text
@@ -474,7 +475,25 @@ the schema as served (framework declarations added, `idempotencyKey` added to
 each mutation that takes one), the roles, the scopes, and each operation's
 name, kind, description, roles, scope, effect, `idempotent`, `responseDocument`
 and `responseShape`. Use it in build tools that generate REST routes, MCP
-tools or clients. `runner.service` is the same value. It throws
+tools, admin pages or clients.
+
+It also says what the operations are about:
+
+- `entities`: each entity spec's description, properties, lifecycles and
+  `label`, in the spec's own names. A label says how a person recognises one
+  record, as text and properties in order.
+- `types`: for each object, input and enum type of the schema, which entity,
+  property, value, lifecycle, state or transition it and its fields or values
+  refer to.
+- On each operation, what its `@spec` says it `creates`, `performs`, `changes`
+  and `removes`, and what each of its `arguments` refers to.
+
+The runner doesn't fill labels in. Whoever does treats a filled label as plain
+text, keeps one whose `sensitivity` isn't `none` out of logs and errors, and
+shows it only to someone who may read every property in it. The documentation
+of `EntityLabel` has the whole rule.
+
+`runner.service` is the same value. `describeService` throws
 `ServiceDefinitionError` for a problem in the definition itself.
 
 ```ts
@@ -493,6 +512,13 @@ for (const operation of service.operations) {
 // query notes notes:read [ 'MEMBER', 'ADMIN' ] null
 // query note notes:read [ 'MEMBER', 'ADMIN' ] null
 // mutation addNote notes:write [ 'MEMBER' ] WRITE
+
+console.log(service.entities[0].label);
+// {
+//   parts: [ { kind: 'property', property: 'body', link: null } ],
+//   sensitivity: 'personal',
+//   untrusted: false
+// }
 ```
 
 ## Limits and what it doesn't do
@@ -503,6 +529,13 @@ for (const operation of service.operations) {
 - **No subscriptions.** A schema that declares one is refused.
 - **No `sensitive` or `secret` properties.** An entity spec that marks one is
   refused (`property_too_sensitive`).
+- **Every entity needs a `label`.** A spec without one is refused
+  (`entity_label_missing`), and so is a label whose properties no one object
+  type that an operation returns in full has, along with `id: ID!`
+  (`entity_label_not_returned`).
+- **What the schema refers to must be in the specs**: a `@spec` naming a
+  property, lifecycle, state or transition its entity spec doesn't have is
+  refused (`entity_reference_unknown`).
 - **Every object type needs a `@spec`.** One that doesn't say whether it is an
   entity or a value type is refused (`object_type_without_spec`), and so is an
   entity field its spec doesn't list.

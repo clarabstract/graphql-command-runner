@@ -88,6 +88,7 @@ describe('links in a shape', () => {
       type Query {
         booking: Booking @allow(roles: [MEMBER])
         room: Room @allow(roles: [MEMBER])
+        building: Building @allow(roles: [MEMBER])
       }
       `,
       { building: ['name'], room: ['code', 'building'], booking: ['room', 'backup', 'neighbours'] },

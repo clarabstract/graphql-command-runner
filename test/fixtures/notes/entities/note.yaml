@@ -1,4 +1,4 @@
-format: https://github.com/clarabstract/spec-component/blob/v0.3/references/entity-spec-format.md
+format: https://github.com/clarabstract/spec-component/blob/v0.5/references/entity-spec-format.md
 entity: note
 description: >
   A short text kept by one household. It exists to exercise the
@@ -9,6 +9,7 @@ identity:
     {properties.body}.
   referred-to-as: >
     By its text: "Buy milk".
+label: "{properties.body}"
 properties:
   body:
     type: long-text

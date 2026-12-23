@@ -1,6 +1,7 @@
 // A service's definition, read and checked as a whole, with no database.
 import { print, type GraphQLSchema } from 'graphql';
 import { checkDocument, type CheckedDocument } from './documents.ts';
+import { checkLabelsReturned, describeEntities } from './entity-labels.ts';
 import { checkTypesAgainstSpecs, readEntitySpecs } from './entity-specs.ts';
 import { ServiceDefinitionError } from './errors.ts';
 import { deepFrozen } from './frozen.ts';
@@ -8,7 +9,8 @@ import { checkDefaults } from './inputs.ts';
 import { report, type Problems } from './problems.ts';
 import { generateResponseDocument, nullIsNotFound, readResponseShape } from './response-shape.ts';
 import { buildServiceSchema, checkOperations, checkRootTypesUnreachable, declaredRoles, type Operation } from './service-schema.ts';
-import type { OperationDescription, ResponseShape, ServiceDefinition, ServiceDescription } from './types.ts';
+import { checkReferences, describeReferences, describeTypes } from './spec-references.ts';
+import type { EntityDescription, OperationDescription, ResponseShape, ServiceDefinition, ServiceDescription, TypeDescription } from './types.ts';
 
 /** An operation with everything the schema alone decides about it. */
 export interface PreparedOperation extends Operation {
@@ -26,6 +28,10 @@ export interface PreparedService {
   readonly scopes: { readonly read: string; readonly write: string };
   readonly roles: readonly { readonly name: string; readonly description: string | null }[];
   readonly operations: readonly PreparedOperation[];
+  /** What `describeService` gives for each operation, in the same order. */
+  readonly operationDescriptions: readonly OperationDescription[];
+  readonly entities: readonly EntityDescription[];
+  readonly types: readonly TypeDescription[];
   /** Each generated and registered document, already checked, by its text. */
   readonly checked: ReadonlyMap<string, CheckedDocument>;
 }
@@ -90,12 +96,29 @@ export function prepareService(definition: ServiceDefinition, problems: Problems
     else checked.set(text, check);
   }
   checkTypesAgainstSpecs(built, specs, problems);
+  checkReferences(built, specs, problems);
+  checkLabelsReturned(built, specs, problems);
   if (problems.length > before) return { operationNames };
-  return { operationNames, service: { name, schema, scopes, roles: declaredRoles(schema), operations, checked } };
+  const operationDescriptions = operations.map((op): OperationDescription => ({
+    name: op.name,
+    kind: op.kind,
+    description: op.description,
+    roles: op.roles,
+    scope: op.scope,
+    effect: op.effect,
+    idempotent: op.idempotent,
+    responseDocument: op.responseDocument,
+    responseShape: op.responseShape,
+    ...describeReferences(schema, specs, op),
+  }));
+  return {
+    operationNames,
+    service: { name, schema, scopes, roles: declaredRoles(schema), operations, operationDescriptions, entities: describeEntities(specs), types: describeTypes(built, specs), checked },
+  };
 }
 
 /** What `describeService` gives for a service that has no problem. */
-export function descriptionOf({ name, schema, roles, scopes, operations }: PreparedService): ServiceDescription {
+export function descriptionOf({ name, schema, roles, scopes, operationDescriptions, entities, types }: PreparedService): ServiceDescription {
   return Object.freeze({
     name,
     description: schema.description ?? null,
@@ -103,19 +126,9 @@ export function descriptionOf({ name, schema, roles, scopes, operations }: Prepa
     schema,
     roles: deepFrozen(roles),
     scopes: deepFrozen(scopes),
-    operations: deepFrozen(
-      operations.map((op): OperationDescription => ({
-        name: op.name,
-        kind: op.kind,
-        description: op.description,
-        roles: op.roles,
-        scope: op.scope,
-        effect: op.effect,
-        idempotent: op.idempotent,
-        responseDocument: op.responseDocument,
-        responseShape: op.responseShape,
-      })),
-    ),
+    operations: deepFrozen(operationDescriptions),
+    entities: deepFrozen(entities),
+    types: deepFrozen(types),
   });
 }
 
@@ -137,6 +150,12 @@ export function descriptionOf({ name, schema, roles, scopes, operations }: Prepa
  *   list of links is a list of IDs.
  * - A service where one of these fields takes arguments is refused,
  *   as `field_takes_arguments` says.
+ *
+ * It also gives out each entity's properties, lifecycles and label,
+ * and what in the schema refers to them. Every property an entity's
+ * label needs is on one object the service returns, as
+ * `entity_label_not_returned` says. A link there is only an ID, so
+ * showing the linked record's own label takes another read.
  *
  * @throws {ServiceDefinitionError} The definition has a problem
  *   that `ServiceCheck` lists, other than one about handlers or

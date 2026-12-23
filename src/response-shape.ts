@@ -2,6 +2,7 @@
 // alone: its shape, and the generated document that selects it. The rule is
 // the one `describeService` documents.
 import {
+  getNamedType,
   getNullableType,
   isEnumType,
   isListType,
@@ -16,7 +17,7 @@ import {
 import { DOCUMENT_LIMITS } from './document-limits.ts';
 import { isEntityType, positionOf, resultPosition, type Position } from './link-positions.ts';
 import { report, type Problems } from './problems.ts';
-import { isRootType, type Operation } from './service-schema.ts';
+import { isRootType, type Operation, type ServiceSchema } from './service-schema.ts';
 import type { ObjectShape, ResponseShape } from './types.ts';
 
 /** Whether a null result of `operation` means nothing was found: it returns one nullable entity. */
@@ -100,6 +101,28 @@ export function readResponseShape(schema: GraphQLSchema, operation: Operation, p
   if (!shape || problems.length > before) return undefined;
   // Null is `notFound` there, never an `ok` result.
   return nullIsNotFound(schema, operation) ? { ...shape, nullable: false } : shape;
+}
+
+/**
+ * The object types some operation's result holds in full, not as a link. Goes
+ * by the same positions as `readResponseShape`, but however large a result is,
+ * and is only right for a service whose results are all supported.
+ */
+export function objectTypesInFull({ schema, operations }: ServiceSchema): ReadonlySet<GraphQLObjectType> {
+  const inFull = new Set<GraphQLObjectType>();
+  const seen = new Set<string>();
+  const visit = (type: GraphQLOutputType, at: Position): void => {
+    const named = getNamedType(type);
+    if (isUnionType(named) && at.declaredErrors) return named.getTypes().forEach((member) => visit(member, at));
+    if (!isObjectType(named) || at.link) return;
+    const key = JSON.stringify([named.name, at.result, at.declaredErrors, at.insideEntity]);
+    if (seen.has(key)) return;
+    seen.add(key);
+    inFull.add(named);
+    for (const field of Object.values(named.getFields())) visit(field.type, positionOf(schema, named, field, at));
+  };
+  for (const { field } of operations) visit(field.type, resultPosition(field.type));
+  return inFull;
 }
 
 /** The generated document for `operation`, whose result has `shape`. */

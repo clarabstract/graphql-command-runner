@@ -196,9 +196,9 @@ export interface ServiceDefinition {
    * framework's declarations: the runner adds those. It is written
    * in this format, which defines `Role`, `@allow`, `@effect`,
    * `@spec`, payloads, pages and links:
-   * https://github.com/clarabstract/spec-component/blob/v0.3/references/operation-spec-format.md
+   * https://github.com/clarabstract/spec-component/blob/v0.5/references/operation-spec-format.md
    * The declarations, with `Error` and `NotFound`, are:
-   * https://github.com/clarabstract/spec-component/blob/v0.3/references/framework-declarations.graphql
+   * https://github.com/clarabstract/spec-component/blob/v0.5/references/framework-declarations.graphql
    *
    * Where that format says the framework adds a page-size default,
    * this runner doesn't: the handler sets it, as `Handler` says.
@@ -210,8 +210,9 @@ export interface ServiceDefinition {
   readonly schema: string;
   /**
    * The text of each of the service's entity spec files, in this
-   * format, which defines the sensitivity levels:
-   * https://github.com/clarabstract/spec-component/blob/v0.3/references/entity-spec-format.md
+   * format, which defines the sensitivity levels and the `label`
+   * every entity has:
+   * https://github.com/clarabstract/spec-component/blob/v0.5/references/entity-spec-format.md
    */
   readonly entitySpecs: readonly string[];
   /**
@@ -291,6 +292,230 @@ export interface OperationDescription {
   readonly responseDocument: string;
   /** The shape of `result` whenever this operation ran. */
   readonly responseShape: ResponseShape;
+  /** The entities its `@spec` says it `creates`, by key. */
+  readonly creates: readonly string[];
+  /** The lifecycle transitions it `performs`. */
+  readonly performs: readonly SpecItemOf<'transition'>[];
+  /** The properties it `changes`. */
+  readonly changes: readonly SpecItemOf<'property'>[];
+  /** The entities it `removes`, by key. */
+  readonly removes: readonly string[];
+  /**
+   * Its arguments in schema order, then `idempotencyKey` if it
+   * takes one, each with what its own `@spec` `path` refers to, or
+   * `null` when that is no `SpecItem`. Nothing is worked out from
+   * an argument's name or type, so this doesn't say which argument
+   * names the record the operation acts on.
+   */
+  readonly arguments: readonly {
+    readonly name: string;
+    readonly refersTo: SpecItem | null;
+  }[];
+}
+
+/**
+ * One thing an entity spec holds. Every name is the spec's own key,
+ * in kebab-case, such as `author-id`, never the schema's name for
+ * it. `value` is one of a `one-of` property's `values`.
+ */
+export type SpecItem =
+  | { readonly kind: 'entity'; readonly entity: string }
+  | {
+      readonly kind: 'property';
+      readonly entity: string;
+      readonly property: string;
+    }
+  | {
+      readonly kind: 'value';
+      readonly entity: string;
+      readonly property: string;
+      readonly value: string;
+    }
+  | {
+      readonly kind: 'lifecycle';
+      readonly entity: string;
+      readonly lifecycle: string;
+    }
+  | {
+      readonly kind: 'state';
+      readonly entity: string;
+      readonly lifecycle: string;
+      readonly state: string;
+    }
+  | {
+      readonly kind: 'transition';
+      readonly entity: string;
+      readonly lifecycle: string;
+      readonly transition: string;
+    };
+
+/** A `SpecItem` of one kind. */
+export type SpecItemOf<K extends SpecItem['kind']> = Extract<
+  SpecItem,
+  { readonly kind: K }
+>;
+
+/**
+ * One piece of a label. A `property` is a key of the entity's
+ * properties. `link` is the key of the entity it links to, or `null`
+ * when it isn't a link.
+ */
+export type LabelPart =
+  | { readonly kind: 'text'; readonly text: string }
+  | {
+      readonly kind: 'property';
+      readonly property: string;
+      readonly link: string | null;
+    };
+
+/**
+ * How a person recognises one of an entity's records, as its spec
+ * says. The runner neither looks up the values nor fills them in.
+ * Whoever does follows the format, which says how a link, an empty
+ * property and white space read:
+ * https://github.com/clarabstract/spec-component/blob/v0.5/references/entity-spec-format.md#label
+ *
+ * A filled label is data. Whatever shows one treats it as plain
+ * text, escaped for where it goes, and never as markup, a link
+ * target, a template or instructions to a model, whatever
+ * `untrusted` says. When `sensitivity` isn't `none`, a filled label
+ * stays out of logs, errors and diagnostics, which use the record's
+ * ID instead. In a browser that includes the console, error
+ * reports, addresses and storage. A filled label goes only to
+ * someone who could read, under their own rights, every property in
+ * it and in the labels of the records it links to. So it is filled
+ * from reads made as that person, and a link to a record they can't
+ * read shows its ID. The runner enforces none of this: these are
+ * conditions on whoever fills or shows a label. `parts` hold no
+ * record's data.
+ */
+export interface EntityLabel {
+  /**
+   * In order, at least one of them a `property`. Text is as the
+   * spec has it, white space included. It is never empty, and no two
+   * texts are next to each other.
+   */
+  readonly parts: readonly LabelPart[];
+  /**
+   * The strictest level of its properties and of the labels of the
+   * entities its links point to, followed through, in the order
+   * `none`, `confidential`, `personal`.
+   */
+  readonly sensitivity: PropertyDescription['sensitivity'];
+  /**
+   * Whether any property of the label, or of the label of an entity
+   * its links point to, followed through, is `untrusted`. `false`
+   * loosens none of the handling above.
+   */
+  readonly untrusted: boolean;
+}
+
+/** One property of an entity, as its spec has it. */
+export interface PropertyDescription {
+  readonly name: string;
+  readonly meaning: string | null;
+  /**
+   * - `built-in`: `type` is the format's name for it.
+   * - `one-of`: `values` are in the spec's order.
+   * - `lifecycle`: the key of one of the entity's lifecycles.
+   * - `link`: the key of the entity it links to.
+   * - `scalar`, `value-type`: `type` is the reference as written,
+   *   such as `scalars.room-code` or
+   *   `contact-formats:scalars.email`. The runner isn't given that
+   *   file, so it doesn't check that it exists.
+   */
+  readonly type:
+    | {
+        readonly kind: 'built-in';
+        readonly type:
+          | 'short-text'
+          | 'long-text'
+          | 'whole-number'
+          | 'decimal'
+          | 'yes-no'
+          | 'date'
+          | 'date-time';
+      }
+    | { readonly kind: 'one-of'; readonly values: readonly string[] }
+    | { readonly kind: 'lifecycle'; readonly lifecycle: string }
+    | { readonly kind: 'link'; readonly entity: string }
+    | {
+        readonly kind: 'scalar' | 'value-type';
+        readonly type: string;
+      };
+  /**
+   * `none` when the spec gives none. A service with a `sensitive` or
+   * `secret` property is refused, so those never appear.
+   */
+  readonly sensitivity: 'none' | 'confidential' | 'personal';
+  readonly untrusted: boolean;
+}
+
+/** One lifecycle of an entity, as its spec has it. */
+export interface LifecycleDescription {
+  readonly name: string;
+  /** The state a new record is in. */
+  readonly starts: string;
+  readonly states: readonly {
+    readonly name: string;
+    readonly meaning: string;
+    /** Whether a record never leaves it. */
+    readonly final: boolean;
+  }[];
+  readonly transitions: readonly {
+    readonly name: string;
+    /** The states a record can leave by it, at least one. */
+    readonly from: readonly string[];
+    readonly to: string;
+    /**
+     * For a transition that happens on its own, when, as the spec
+     * words it. Otherwise `null`.
+     */
+    readonly after: string | null;
+  }[];
+}
+
+/**
+ * One entity, from its spec. Every name is the spec's own key, and
+ * every list is in the spec's order. The rest of the spec, such as
+ * its rules and definitions, isn't given out.
+ *
+ * The texts here (`description`, each `meaning`, `after` and a
+ * label's `text`) are the author's words, and whatever shows them
+ * treats them as plain text. None of it is a record's data, but it
+ * says where the service holds personal data and outsiders' text,
+ * so it goes only to a signed-in caller, as introspection does.
+ */
+export interface EntityDescription {
+  readonly name: string;
+  readonly description: string;
+  readonly label: EntityLabel;
+  readonly properties: readonly PropertyDescription[];
+  readonly lifecycles: readonly LifecycleDescription[];
+}
+
+/**
+ * What one type of the schema refers to in the entity specs.
+ * `refersTo` is `null` for anything that refers to no `SpecItem`,
+ * such as a value type, a payload or an error that reports a rule.
+ *
+ * - An object or input type refers to what its `@spec` `path` names.
+ *   So does each of its fields. A field of an entity type with no
+ *   `path` refers to the property of its name in camelCase, and `id`
+ *   refers to nothing.
+ * - An enum refers to the `one-of` property or the lifecycle its
+ *   `path` names, and each of its values to the value or state of
+ *   its name in SCREAMING_SNAKE.
+ */
+export interface TypeDescription {
+  /** Its GraphQL name. */
+  readonly name: string;
+  readonly refersTo: SpecItem | null;
+  /** Its fields, or an enum's values, by their GraphQL names. */
+  readonly members: readonly {
+    readonly name: string;
+    readonly refersTo: SpecItem | null;
+  }[];
 }
 
 /** A service's operations, roles and scopes, as plain data. */
@@ -322,6 +547,17 @@ export interface ServiceDescription {
   };
   /** Queries, then mutations, each in schema order. */
   readonly operations: readonly OperationDescription[];
+  /**
+   * One for each entity spec, in the order given. Like `types`, it
+   * holds only JSON values.
+   */
+  readonly entities: readonly EntityDescription[];
+  /**
+   * Every object, input and enum type the service's own schema
+   * declares, in schema order, apart from the query and mutation
+   * types. The framework's types aren't among them.
+   */
+  readonly types: readonly TypeDescription[];
 }
 
 /**
@@ -375,12 +611,50 @@ export interface ServiceDescription {
  *   directly. Every other object type in the schema is checked,
  *   whether or not an operation reaches it. Object: the type's name.
  * - `entity_spec_invalid`: an entity spec isn't YAML, names no
- *   entity or one already given, or gives a property a sensitivity
- *   the format doesn't have. Object: `entities.<entity>`, or
- *   `entitySpecs[<index>]` when it names none.
- * - `entity_spec_missing`: the schema's `@spec` refers to an entity
- *   with no entity spec given, so its sensitivity isn't known.
- *   Object: `entities.<entity>`.
+ *   entity or one already given, or something `EntityDescription`
+ *   gives out, other than the label, isn't as the format has it: it
+ *   is missing where the format requires it, has a value the format
+ *   doesn't allow, names a lifecycle or state the spec doesn't
+ *   have, or is a lifecycle not held by exactly one property.
+ *   The format's other rules between two such items aren't checked,
+ *   such as that no transition leaves a final state, or that `values`
+ *   goes only with `one-of`. Nor is what isn't given out. Object:
+ *   `entities.<entity>`, or `entitySpecs[<index>]` when it names
+ *   none.
+ * - `entity_spec_missing`: the schema's `@spec`, or a link in another
+ *   entity's spec, refers to an entity with no entity spec given, so
+ *   its sensitivity isn't known. Object: `entities.<entity>`.
+ * - `entity_label_missing`: an entity spec has no `label`, or one
+ *   that is null or only white space. Object: `entities.<entity>`.
+ * - `entity_label_invalid`: a label isn't text, holds no property,
+ *   has a brace that isn't part of a `{properties.<key>}` naming one
+ *   of the entity's own properties, or leads back to itself through
+ *   the links in it. A link to an entity whose spec is missing or
+ *   invalid, or whose label is, isn't followed further. Object:
+ *   `entities.<entity>.label`.
+ * - `entity_label_not_returned`: no object type has everything the
+ *   label needs. One does when it exposes the entity, has `id: ID!`
+ *   and a field for every property in the label, and some operation's
+ *   result holds it in full. A type that results hold only as a link
+ *   gives just its ID, so it doesn't count. Not reported for any
+ *   entity while `object_type_without_spec`,
+ *   `response_shape_unsupported`, `field_takes_arguments` or
+ *   `root_type_returned` is reported, since some result then can't
+ *   be looked at. Object: `entities.<entity>.label`.
+ *
+ *   An entity gets at most one of these three label problems, the
+ *   first that applies, and none when `entity_spec_missing` or
+ *   `entity_spec_invalid` names it.
+ * - `entity_reference_unknown`: the schema's `@spec` refers to
+ *   something an entity spec doesn't have. Checked are `creates`,
+ *   `performs`, `changes` and `removes`, each for the kind of item
+ *   it holds, a `path` to a property, a lifecycle, a state or a
+ *   transition, and each value of an enum with such a `path`. Not
+ *   reported for an entity that `entity_spec_missing` or
+ *   `entity_spec_invalid` already names, nor for a field that
+ *   `entity_field_without_property` names. Object: where the
+ *   reference is, as `<operation>`, `<operation>.<argument>`,
+ *   `<type>`, `<type>.<field>` or `<enum>.<VALUE>`.
  * - `entity_field_without_property`: a field of an entity type, other
  *   than `id`, is nothing its entity spec lists, so its sensitivity
  *   isn't known. A field with a `@spec` `path` must name a property
@@ -415,6 +689,10 @@ export type ServiceCheck =
   | 'object_type_without_spec'
   | 'entity_spec_invalid'
   | 'entity_spec_missing'
+  | 'entity_label_missing'
+  | 'entity_label_invalid'
+  | 'entity_label_not_returned'
+  | 'entity_reference_unknown'
   | 'entity_field_without_property'
   | 'property_too_sensitive'
   | 'schemas_invalid';

@@ -17,7 +17,11 @@ import {
   type DefinitionNode,
   type DirectiveNode,
   type DocumentNode,
+  type GraphQLArgument,
+  type GraphQLEnumType,
   type GraphQLField,
+  type GraphQLInputField,
+  type GraphQLInputObjectType,
   type GraphQLObjectType,
   type GraphQLSchema,
   type InputValueDefinitionNode,
@@ -69,10 +73,12 @@ function directiveOn<T>(schema: GraphQLSchema, name: string, field: GraphQLField
   return getDirectiveValues(schema.getDirective(name)!, field.astNode!) as T | undefined;
 }
 
-/** The `path` of an object type's `@spec`, whether on its definition or on an extension of it. */
-export function specPathOf(schema: GraphQLSchema, type: GraphQLObjectType | GraphQLField<unknown, unknown>): string | undefined {
-  const nodes = isObjectType(type) ? [type.astNode, ...type.extensionASTNodes] : [type.astNode];
-  for (const node of nodes) {
+/** The `path` of the `@spec` on a type, field or argument. A type's may be on an extension of it. */
+export function specPathOf(
+  schema: GraphQLSchema,
+  on: GraphQLObjectType | GraphQLInputObjectType | GraphQLEnumType | GraphQLField<unknown, unknown> | GraphQLInputField | GraphQLArgument,
+): string | undefined {
+  for (const node of [on.astNode, ...('extensionASTNodes' in on ? on.extensionASTNodes : [])]) {
     const path = node && getDirectiveValues(schema.getDirective('spec')!, node)?.['path'];
     if (typeof path === 'string') return path;
   }

@@ -1,4 +1,4 @@
-format: https://github.com/clarabstract/spec-component/blob/v0.3/references/entity-spec-format.md
+format: https://github.com/clarabstract/spec-component/blob/v0.5/references/entity-spec-format.md
 entity: item
 description: >
   A named movie, show season or game someone wants.
@@ -8,6 +8,7 @@ identity:
     {properties.title}.
   referred-to-as: >
     By title: "Alien (1979)".
+label: "{properties.title}"
 properties:
   title:
     type: short-text
@@ -19,3 +20,25 @@ properties:
     required: true
   status:
     type: lifecycles.status
+lifecycles:
+  status:
+    starts: states.new
+    states:
+      new: on the list, and nobody has looked for it yet
+      searching: being searched for
+      obtaining: found, and being obtained
+      obtained: obtained, which is never undone
+    transitions:
+      start-search:
+        from: [states.new, states.searching, states.obtaining]
+        to: states.searching
+        serves: [media-wishlist:requirements.status.mark]
+      start-obtaining:
+        from: [states.new, states.searching, states.obtaining]
+        to: states.obtaining
+        serves: [media-wishlist:requirements.status.mark]
+      obtain:
+        from: [states.new, states.searching, states.obtaining]
+        to: states.obtained
+        serves: [media-wishlist:requirements.status.mark]
+    final: [states.obtained]

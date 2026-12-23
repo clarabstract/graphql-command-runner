@@ -1,7 +1,7 @@
 /**
  * What the framework declares for every service, added to each schema. The
- * text of framework-declarations.graphql in spec-component v0.3:
- * https://github.com/clarabstract/spec-component/blob/v0.3/references/framework-declarations.graphql
+ * text of framework-declarations.graphql in spec-component v0.5:
+ * https://github.com/clarabstract/spec-component/blob/v0.5/references/framework-declarations.graphql
  */
 export const FRAMEWORK_DECLARATIONS = `# Declarations the framework merges into every schema. An app schema
 # never repeats them. Copied into each service's spec/ as

@@ -19,6 +19,7 @@ const DEFINITION = definitionOf(
     booking: Booking @allow(roles: [MEMBER])
     bookings: BookingPage! @allow(roles: [MEMBER])
     room: Room @allow(roles: [MEMBER])
+    building: Building @allow(roles: [MEMBER])
   }
   type Mutation {
     holdRoom(taken: Boolean!): HoldRoomPayload! @effect(kind: WRITE, idempotent: true) @allow(roles: [MEMBER])
@@ -53,6 +54,7 @@ function handlersReturning(room: (id: string) => unknown): Record<string, Handle
     booking,
     bookings: () => ({ items: [booking()], next: null }),
     room: () => ({ id: R1, code: 'A', building: room === bareRoom ? B1 : { id: B1, name: 'North' } }),
+    building: () => ({ id: B1, name: 'South' }),
     holdRoom: ({ args }) => (args['taken'] ? { booking: null, errors: [{ __typename: 'RoomTaken', message: 'Taken.', booking: booking() }] } : { booking: booking() }),
     reserve: ({ args }) =>
       args['clash'] === 'conflict'

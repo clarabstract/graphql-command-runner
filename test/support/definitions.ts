@@ -20,7 +20,8 @@ export function fixtureDefinition(name: 'notes' | 'room-booking' | 'media-wishli
 /**
  * A definition around a few declarations, for a test about a schema: it adds
  * the `Role` enum (`MEMBER`, `ADMIN`). `entities` gives each entity's
- * property names; every one of them has the sensitivity `none`.
+ * property names; every one of them has the sensitivity `none`, and the first
+ * is the entity's label.
  */
 export function definitionOf(schema: string, entities: { readonly [entity: string]: readonly string[] } = {}): ServiceDefinition {
   return {
@@ -30,8 +31,32 @@ export function definitionOf(schema: string, entities: { readonly [entity: strin
   };
 }
 
-/** The text of an entity spec, from each property's sensitivity. `undefined` leaves the sensitivity out. */
+/**
+ * The text of an entity spec, from each property's sensitivity. `undefined`
+ * leaves the sensitivity out. The first property is the label. With no
+ * property given it has one, `called`.
+ */
 export function entitySpec(entity: string, properties: { readonly [property: string]: string | undefined }, rest = ''): string {
-  const lines = Object.entries(properties).flatMap(([name, level]) => [`  ${name}:`, '    type: short-text', ...(level === undefined ? [] : [`    sensitivity: ${level}`])]);
-  return [`entity: ${entity}`, lines.length > 0 ? 'properties:' : 'properties: {}', ...lines, rest, ''].join('\n');
+  const given = Object.keys(properties).length > 0 ? properties : { called: undefined };
+  const lines = Object.entries(given).flatMap(([name, level]) => [`  ${name}:`, '    type: short-text', ...(level === undefined ? [] : [`    sensitivity: ${level}`])]);
+  return [`entity: ${entity}`, `description: One ${entity}.`, `label: "{properties.${Object.keys(given)[0]}}"`, 'properties:', ...lines, rest, ''].join('\n');
+}
+
+/**
+ * The definition with a query added for each entity whose label is one
+ * property, returning a type that has it. For a test about something else,
+ * so that `entity_label_not_returned` stays out of it.
+ */
+export function returningLabels(definition: ServiceDefinition): ServiceDefinition {
+  const labels = new Map(
+    definition.entitySpecs.flatMap((text) => {
+      const [entity, property] = [/^entity: ([a-z0-9-]+)$/m.exec(text)?.[1], /^label: "\{properties\.([a-z0-9-]+)\}"$/m.exec(text)?.[1]];
+      return entity && property ? [[entity, property] as const] : [];
+    }),
+  );
+  const added = [...labels].map(([entity, property], n) => {
+    return `type Returned${n} @spec(path: "entities.${entity}") { id: ID! shown: String @spec(path: "entities.${entity}.properties.${property}") }
+      extend type Query { returned${n}: Returned${n} @allow(roles: [MEMBER]) }`;
+  });
+  return { ...definition, schema: [definition.schema, ...added].join('\n') };
 }
