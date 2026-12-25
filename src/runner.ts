@@ -12,11 +12,10 @@ import {
 } from 'graphql';
 import { randomBytes } from 'node:crypto';
 import { TenantTransactionError, tenantTransaction } from 'pg-tenant-guard';
-import postgres, { type TransactionSql } from 'postgres';
+import type { TransactionSql } from 'postgres';
 import { checkCaller, type CheckedCaller } from './caller.ts';
 import { checkDocument, type CheckedDocument } from './documents.ts';
-import { BadInputError, HandlerWorkError, ServiceDefinitionError } from './errors.ts';
-import { handlerTransaction, type HandlerTransaction } from './handler-tx.ts';
+import { BadInputError, ServiceDefinitionError } from './errors.ts';
 import { failureRecord, logSafely, logToConsole } from './failure-record.ts';
 import { IDEMPOTENCY_KEY, claimKey, keyedCall, rememberResult, type KeyedCall } from './idempotency.ts';
 import { decodeArguments, decodeInput, keyProblem } from './inputs.ts';
@@ -72,64 +71,6 @@ interface AdmittedCall {
   readonly respond: (result: JsonValue) => GraphQLResponse;
 }
 
-/** How long the runner waits, once a handler has settled, for the queries it sent. */
-const HANDLER_WAIT_MS = 5000;
-/** How long it waits for a connection of its own to end the one a handler left work running on. */
-const END_CONNECTION_WAIT_MS = 2000;
-/** How long Postgres waits for the backend to go: less than the above, which also covers connecting. */
-const BACKEND_EXIT_WAIT_MS = 1500;
-/** How long it waits for cancel requests to go out. */
-const CANCEL_WAIT_MS = 500;
-
-/** Which server session, and which transaction in it, a call runs in. */
-interface Backend {
-  readonly pid: number;
-  /** Microseconds since the epoch, as text, to compare with Postgres's own without losing precision. */
-  readonly backendStart: string;
-  readonly xactStart: string;
-}
-// Microseconds since the epoch, as text: the same in every session, whatever its time zone or date style.
-const micros = (column: string) => `(extract(epoch from ${column}) * 1000000)::bigint::text`;
-const BACKEND_SQL = `SELECT pid, ${micros('backend_start')} AS started, ${micros('xact_start')} AS began FROM pg_stat_activity WHERE pid = pg_backend_pid()`;
-
-/**
- * The client side of a connection, as postgres.js 4.1.1 keeps it on each query it sends. Not public API: the
- * package pins postgres.js to that exact version, and a test proves closing it ends the server process.
- */
-interface ClientConnection {
-  destroy(error: Error): void;
-}
-
-/** The connection a sent query went out on, if postgres.js says. */
-function connectionOf(query: unknown): ClientConnection | null {
-  const connection = (query as { connection?: { destroy?: unknown } } | null)?.connection;
-  return connection && typeof connection.destroy === 'function' ? (connection as ClientConnection) : null;
-}
-
-/**
- * Closes a connection from the runner's side. Postgres rolls back the transaction of a client that has gone,
- * and postgres.js never hands a closed connection out again. Needs no connection slot. Says whether it could.
- */
-function closeConnection(connection: ClientConnection | null): boolean {
-  if (connection === null) return false;
-  try {
-    connection.destroy(new Error('The runner closed this connection: a handler left work running on it.'));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** The `Backend` from the second result of `SAVEPOINT …; ${BACKEND_SQL}`, if it is there. */
-function backendOf(results: unknown): Backend | null {
-  const row = Array.isArray(results) ? (results[1] as Record<string, unknown>[] | undefined)?.[0] : undefined;
-  // One-word names, which a pool's column transform leaves as they are.
-  const { pid, started: backendStart, began: xactStart } = row ?? {};
-  return typeof pid === 'number' && Number.isSafeInteger(pid) && typeof backendStart === 'string' && typeof xactStart === 'string'
-    ? { pid, backendStart, xactStart }
-    : null;
-}
-
 /** A savepoint name for one call, which no handler can know in advance and so make its own. */
 const newSavepoint = () => `graphql_command_runner_${randomBytes(16).toString('hex')}`;
 
@@ -144,12 +85,14 @@ const newSavepoint = () => `graphql_command_runner_${randomBytes(16).toString('h
  * Throws a `TenantTransactionError` when the transaction is another or none,
  * and whatever stopped the statement when that settles neither.
  */
-async function undoIfStillOpen(tx: TransactionSql, savepoint: string): Promise<void> {
+async function undoIfStillOpen(tx: TransactionSql, savepoint: string, saved: Promise<unknown>): Promise<void> {
   try {
     await tx.unsafe(`ROLLBACK TO SAVEPOINT ${savepoint}; RELEASE SAVEPOINT ${savepoint}; SET TRANSACTION READ ONLY`);
   } catch (error) {
     const code = (error as { code?: unknown } | null)?.code;
     // No transaction, no such savepoint in it, or one ended through postgres.js's own `tx.rollback()`.
+    // No such savepoint because making it failed: then that is what went wrong, and this throws it.
+    if (code === '3B001') await saved;
     if (code === '25P01' || code === '3B001' || code === 'TRANSACTION_ROLLED_BACK') throw new TenantTransactionError('transaction_ended');
     throw error;
   }
@@ -215,15 +158,18 @@ function readSchemas(given: unknown, problems: Problems): readonly string[] {
  *
  * Requires PostgreSQL 15 or later, which the startup check enforces
  * through pg-tenant-guard.
- * The service's login should have `idle_in_transaction_session_timeout`
- * set, for example `ALTER ROLE <login> SET
- * idle_in_transaction_session_timeout = '60s'`, so that the server
- * ends a connection the runner couldn't, together with its locks and
- * any claim of an idempotency key that it holds.
- * The login should also have `statement_timeout` set, for example
- * `ALTER ROLE <login> SET statement_timeout = '60s'`, at least the
- * service's request timeout. It ends a statement the runner can't
- * see the end of, such as a `COPY` a handler started and left unread.
+ * The service's login must have both of these set. The runner
+ * doesn't check them, and has no time limits of its own for a
+ * handler's work:
+ * - `idle_in_transaction_session_timeout`, for example `ALTER ROLE
+ *   <login> SET idle_in_transaction_session_timeout = '60s'`. It ends
+ *   the connection of a call whose handler never settles, with its
+ *   locks and any claim of an idempotency key that it holds.
+ * - `statement_timeout`, for example `ALTER ROLE <login> SET
+ *   statement_timeout = '60s'`, at least the service's request
+ *   timeout. It ends a query that runs too long.
+ * Neither ends a handler that keeps sending short queries and never
+ * settles, nor a `COPY`.
  *
  * @throws {ServiceDefinitionError} The definition, the handlers or
  *   `schemas` have a problem that `ServiceCheck` lists.
@@ -333,79 +279,15 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
     return { operation, caller, args, keyed, respond };
   }
 
-  /**
-   * Ends the server connection a call ran on, so that its transaction is rolled back even when a query left
-   * open on it, such as a COPY, would stop a ROLLBACK. It uses a connection of its own, not one of the pool's:
-   * the pool may have none free, and one queued there could run late. It ends the session only while it is
-   * still in the call's transaction: behind a pooler, a session the handler committed on may already serve
-   * another client. So it misses a session whose handler began a new transaction itself, which the login's
-   * `idle_in_transaction_session_timeout` then ends. It waits until the session has gone.
-   * Gives up after `END_CONNECTION_WAIT_MS`: the call is `internal` either way. Says whether it ended it,
-   * found it already gone, or failed. Never throws.
-   */
-  async function endConnection(backend: Backend | null): Promise<'ended' | 'gone' | 'failed'> {
-    if (backend === null) return 'failed';
-    let own: postgres.Sql | undefined;
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      // The pool's own parsed options, which postgres.js takes as they are.
-      own = postgres({ ...sql.options, max: 1, connect_timeout: END_CONNECTION_WAIT_MS / 1000, fetch_types: false, onnotice: () => {} } as unknown as postgres.Options<{}>);
-      const ending = own`
-        select pg_terminate_backend(pid, ${BACKEND_EXIT_WAIT_MS}) as ended from pg_stat_activity
-        where pid = ${backend.pid}
-          and (extract(epoch from backend_start) * 1000000)::bigint::text = ${backend.backendStart}
-          and (extract(epoch from xact_start) * 1000000)::bigint::text = ${backend.xactStart}`.then(
-        (rows): 'ended' | 'gone' | 'failed' => (rows.length === 0 ? 'gone' : rows[0]!['ended'] === true ? 'ended' : 'failed'),
-        (): 'failed' => 'failed',
-      );
-      const late = new Promise<'failed'>((resolve) => (timer = setTimeout(resolve, END_CONNECTION_WAIT_MS, 'failed')));
-      return await Promise.race([ending, late]);
-    } catch {
-      return 'failed';
-    } finally {
-      clearTimeout(timer);
-      void own?.end({ timeout: 0 }).catch(() => {});
-    }
-  }
-
-  /**
-   * Ends the connection a handler left work running on, never to be used again, in every way that works:
-   * cancel requests for its running statements, which a closed socket alone doesn't stop until the
-   * statement next touches it; then closing it from the runner's side; then, with a free slot, ending the
-   * server process. Says whether it was ended.
-   */
-  async function endStuckConnection(handlerTx: HandlerTransaction, connection: ClientConnection | null, backend: Backend | null): Promise<boolean> {
-    await handlerTx.cancelRunning(CANCEL_WAIT_MS);
-    const closed = closeConnection(connection);
-    const ended = await endConnection(backend);
-    return ended !== 'failed' || closed;
-  }
-
   async function run({ operation, caller: { userId, tenantId, roles }, args, keyed, respond }: AdmittedCall): Promise<ExecuteResult> {
     const scope = { tenantId, userId, roles, readOnly: operation.kind === 'query', schemas };
-    // Settles when a handler left a query running past the wait: the call is then over, whatever its transaction does.
-    let abandon!: (error: HandlerWorkError) => void;
-    // Set as soon as the wait runs out, so that whatever the transaction then fails with, the call is logged as this.
-    let leftRunning = false;
-    const abandoned = new Promise<HandlerWorkError>((resolve) => (abandon = resolve));
     try {
-      const done = tenantTransaction(sql, scope, async (tx): Promise<ExecuteResult> => {
+      return await tenantTransaction(sql, scope, async (tx): Promise<ExecuteResult> => {
         const savepoint = newSavepoint();
-        // The server's own ID for this session and transaction, in the same round trip: a pooler's would be another.
-        const marker = tx.unsafe(`SAVEPOINT ${savepoint}; ${BACKEND_SQL}`);
-        const backend = backendOf(await marker);
-        const connection = connectionOf(marker);
-        /** Closes the handler's `tx` once what it sent has settled, or ends the connection when that takes too long. */
-        const closeHandlerTx = async (handlerTx: HandlerTransaction): Promise<void> => {
-          if (await handlerTx.close(HANDLER_WAIT_MS)) return;
-          leftRunning = true;
-          const error = new HandlerWorkError(HANDLER_WAIT_MS, await endStuckConnection(handlerTx, connection, backend));
-          abandon(error);
-          // A connection that may still be open stays held and unused: settling here would let postgres.js
-          // roll it back and return it to the pool. Holding it costs one pool slot for good.
-          if (!error.connectionEnded) await new Promise<never>(() => {});
-          throw error;
-        };
+        // Sent now and not waited for, which saves a round trip: Postgres runs a connection's statements in the
+        // order they are sent. If it fails, so does the transaction, and `undoIfStillOpen` throws why.
+        const saved = tx.unsafe(`SAVEPOINT ${savepoint}`);
+        saved.catch(() => {});
         const earlier = keyed && (await claimKey(tx, keyed));
         if (earlier) {
           if (earlier.hash !== keyed.hash) {
@@ -415,29 +297,24 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
           return { outcome: 'ok', result, response: respond(result) };
         }
 
-        // The handler's own view of the transaction. Once its function settles, the
-        // runner waits for every query it started, and nothing it starts later is sent.
-        const handlerTx = handlerTransaction(tx);
         let value: unknown;
         try {
-          value = await operation.handler({ args, tx: handlerTx.tx, caller: { userId, tenantId, roles: [...roles] } });
+          value = await operation.handler({ args, tx, caller: { userId, tenantId, roles: [...roles] } });
         } catch (error) {
-          await closeHandlerTx(handlerTx);
           if (!(error instanceof BadInputError)) throw error;
           const refused = refusal('badInput', String(error.message));
-          await undoIfStillOpen(tx, savepoint);
+          await undoIfStillOpen(tx, savepoint, saved);
           throw new RolledBack(refused);
         }
-        await closeHandlerTx(handlerTx);
 
         if (operation.nullIsNotFound && (value === null || value === undefined)) {
           const errors = [{ __typename: NOT_FOUND_TYPENAME, message: NOT_FOUND_MESSAGE }] as const;
           const nothing: ExecuteResult = { outcome: 'notFound', result: null, errors, response: respond(null) };
-          await undoIfStillOpen(tx, savepoint);
+          await undoIfStillOpen(tx, savepoint, saved);
           // This resolves, where the other refusals reject, so that tenantTransaction
           // makes its closing checks: a null after a failed query is a failure. What
           // it then commits holds none of the handler's writes: everything was undone
-          // above, and nothing the handler starts later is sent.
+          // above, and the transaction is read-only from there.
           return nothing;
         }
 
@@ -447,18 +324,14 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
           const errors: [DeclaredErrorValue, ...DeclaredErrorValue[]] = [first, ...rest];
           const outcome = first.__typename === NOT_FOUND_TYPENAME ? 'notFound' : 'declaredError';
           const refused: ExecuteResult = { outcome, result, errors, response: respond(result) };
-          await undoIfStillOpen(tx, savepoint);
+          await undoIfStillOpen(tx, savepoint, saved);
           throw new RolledBack(refused);
         }
         const answer: ExecuteResult = { outcome: 'ok', result, response: respond(result) };
         if (keyed) await rememberResult(tx, keyed, result);
         return answer;
       });
-      done.catch(() => {});
-      const settled = await Promise.race([done, abandoned]);
-      return settled instanceof HandlerWorkError ? internal(operation.name, settled) : settled;
     } catch (error) {
-      if (leftRunning) return internal(operation.name, error instanceof HandlerWorkError ? error : await abandoned);
       return error instanceof RolledBack ? error.result : internal(operation.name, error);
     }
   }

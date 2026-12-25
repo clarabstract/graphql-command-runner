@@ -116,16 +116,21 @@ export interface HandlerContext<Args = Record<string, unknown>> {
    * `internal`, unless the handler reports a declared error or bad
    * input. A null entity isn't such a report: after a failed query
    * it is `internal`, never `notFound`.
-   * Never end it, with SQL or with `tx.rollback()`: the call is then
-   * `internal` whatever the handler reports, and what it wrote may
-   * remain. A query the handler made but didn't wait for still
-   * counts, and the call waits for it. A query sent after the
-   * handler has settled is refused. Use `tx` only through its
-   * documented methods.
-   * A `COPY` stream counts as a query: read it to the end, or end it,
-   * before the handler settles. One still being read is waited for
-   * within the same 5 seconds; one not being read is destroyed, and
-   * reading it later fails with `ERR_CALL_OVER`.
+   * Never end it, with SQL or with `tx.rollback()`. Ended before the
+   * handler settles, the call is `internal` whatever the handler
+   * reports, and what it wrote may remain.
+   * Wait for every query before the handler settles. One it sent and
+   * didn't wait for still runs before the call ends, and if it fails,
+   * so does the call. One it sends later may run too, until the
+   * transaction ends, and is refused after that. `execute` says more.
+   * The runner doesn't look for a forgotten `await`, so a service's
+   * build must: typescript-eslint's type-aware
+   * `no-floating-promises`, with its `ignoreVoid` option off, and
+   * `no-misused-promises`, both set to error. A line that turns one
+   * off says why.
+   * Use `tx` only through its documented methods.
+   * Don't use `COPY`. One left open or unread can hold its
+   * connection, and the call, for good: no timeout below ends it.
    */
   readonly tx: TransactionSql;
   /**
@@ -778,8 +783,8 @@ export interface FailureRecord {
      * errors, from a fixed list; a Node system or DNS error name,
      * such as `ECONNREFUSED`, from Node's own lists; a code of
      * capitals, digits and underscores that starts with `ERR_`; or a
-     * `TenantTransactionError`'s `reason`; or the runner's own
-     * `handler_left_work_running`. Any other `code` is `null`.
+     * `TenantTransactionError`'s `reason`. Any other `code` is
+     * `null`.
      */
     readonly code: string | null;
     /**
@@ -993,9 +998,10 @@ export interface CommandRunner {
    * is kept only when the outcome is `ok`. Otherwise, `notFound`
    * from a null entity included, nothing the handler wrote remains,
    * whichever statement ends the transaction, with two
-   * exceptions, both `internal`: a handler that ends the transaction
-   * itself, and a connection lost during the commit, when all of it
-   * may remain.
+   * exceptions: a handler that ends the transaction itself, and a
+   * connection lost during the commit, when all of it may remain.
+   * Both are `internal`, except as described below for a handler
+   * that ends it after it has settled.
    *
    * **A handler that ends the transaction.** pg-tenant-guard looks
    * for this only when the work it runs resolves, and to roll back a
@@ -1012,31 +1018,30 @@ export interface CommandRunner {
    * is still the one the runner opened, so this check never makes
    * such a call `internal`.
    *
-   * **What a handler sends after it has settled.** The handler gets a
-   * `tx` that the runner closes, not the transaction itself. When the
-   * handler's function settles, whatever the outcome, `ok` included,
-   * the runner waits until every query the handler made on that `tx`,
-   * or on a savepoint taken from it, has settled. It waits at most 5
-   * seconds. If a query is still unsettled then, the call is
-   * `internal`, logged with the code `handler_left_work_running`. The
-   * runner never returns that connection to the pool for another
-   * call. It cancels any statement still running, closes the
-   * connection from its own side, and, if it can get another
-   * connection, ends the server process from there. If the
-   * connection may still be open after that, it stays held and
-   * unused, and this is logged with the code
-   * `ERR_CONNECTION_NOT_ENDED`. The call is `internal` in every case.
-   * Otherwise it then closes the `tx`, before
-   * its own check and before pg-tenant-guard's. A closed `tx` refuses
-   * a query at the moment it would be sent, not only when it is made,
-   * so a query made earlier and sent later is refused too. This holds
-   * for queries made and sent through `tx`'s own methods and the
-   * queries they return: the template call, `unsafe`, `file`,
-   * `savepoint`, and `then`, `execute`, `cursor`, `forEach` and the
-   * like. Handler code is trusted. Code that reaches into the
-   * driver's internals, such as calling a query's own `handle` or
-   * building queries from its constructor, is outside this promise,
-   * as is any connection a handler opens itself.
+   * **A query the handler didn't wait for.** One sent before the
+   * handler settled runs in the call's transaction, before anything
+   * the runner sends after it, so the call waits for it. If it
+   * fails, an `ok` call, or a `notFound` from a null entity, is
+   * `internal` instead. The runner sets no time limit of its own: the
+   * login's `statement_timeout` ends each query that runs too long,
+   * and its `idle_in_transaction_session_timeout` ends the connection
+   * of a handler that stops sending queries and never settles, which
+   * makes the call `internal`. There is no limit on a call's queries
+   * together.
+   * A query sent after the handler has settled, but before the
+   * transaction has ended, runs in that transaction or is refused.
+   * It may be too late for the checks: a `COMMIT` sent then can leave
+   * writes behind, whatever the outcome, and a `tx.rollback()` can
+   * leave an `ok` call with nothing written.
+   * Once the transaction has ended, whatever the outcome, every query
+   * sent through its `tx`, or through a savepoint taken from it, is
+   * refused and never reaches the database, usually with the code
+   * `UNSAFE_TRANSACTION`. That holds for one made earlier and sent
+   * then. So no query of one call ever runs in another call's
+   * transaction.
+   * Handler code is trusted: code that reaches into the driver's
+   * internals is outside this promise, as is any connection a handler
+   * opens itself.
    *
    * A document whose one root field is `__schema`, `__type` or
    * `__typename` is introspection. It skips steps 2 and 3, opens no

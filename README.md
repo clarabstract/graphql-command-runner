@@ -27,13 +27,14 @@ not repeat them. Entity specs follow the
 [entity spec format](https://github.com/clarabstract/spec-component/blob/v0.5/references/entity-spec-format.md).
 
 Requirements: Node.js 22.15 or later, and PostgreSQL 15 or later, which the
-startup check enforces through pg-tenant-guard. Set `idle_in_transaction_session_timeout`
-on the service's login (for example `ALTER ROLE <login> SET
-idle_in_transaction_session_timeout = '60s'`), so that the server ends a
-connection the runner couldn't, with its locks and any idempotency key claim. Set
-`statement_timeout` on it too (for example `ALTER ROLE <login> SET
-statement_timeout = '60s'`, at least the service's request timeout): it ends a
-statement the runner can't see the end of.
+startup check enforces through pg-tenant-guard. The service's login must have two
+timeouts set, which the runner doesn't check. They are the only limit on a
+handler's work:
+
+```sql
+ALTER ROLE <login> SET idle_in_transaction_session_timeout = '60s';
+ALTER ROLE <login> SET statement_timeout = '60s'; -- at least the service's request timeout
+```
 
 Types and rules are documented in the package's `.d.ts` files (start at
 `dist/index.d.ts`). This README is the short version. Where the two differ,
@@ -262,24 +263,44 @@ A handler is called with `{ args, tx, caller }`.
   tenant and read-only for a query. Do all SQL through it. Never end it
   (no SQL `COMMIT` or `ROLLBACK`, no `tx.rollback()`): the call is then
   `internal`, and what it wrote may remain. To carry on after a failed query,
-  run that query in `tx.savepoint()`. The call waits for a query the handler
-  sent but didn't wait for, at most 5 seconds; past that the call is
-  `internal` and the runner ends its connection, never returning it to the
-  pool: it sends cancel requests for statements still running, closes the
-  connection from its own side, and with a free connection slot ends the
-  server process too, if it is still in the call's transaction: it misses a
-  session whose handler began a new transaction itself, which the login's
-  `idle_in_transaction_session_timeout` then ends. When none of that works,
-  the log's error has the cause `ERR_CONNECTION_NOT_ENDED`. A `COPY` stream
-  counts as a query: read it to the end, or end it, before the handler
-  settles. One nobody is reading is destroyed. A limit: an unread
-  `COPY TO STDOUT` that the server produces slowly isn't bounded by the
-  5 seconds, only by `statement_timeout`. Once the handler has settled, `tx`
-  is closed: a query sent through it then fails with code `ERR_CALL_OVER`.
-  This covers `tx`'s documented methods; code that reaches into postgres.js's
-  internals can get past it.
+  run that query in `tx.savepoint()`. Wait for every query. One sent and not
+  waited for still runs before the call ends, and if it fails, so does an `ok`
+  call, or one that found nothing. One sent after the handler has settled may run in the same call until
+  its transaction ends, too late for the runner's checks: a `COMMIT` sent then
+  can leave writes behind, and a `tx.rollback()` can leave an `ok` call with
+  nothing written. After that every query sent through its `tx` is refused,
+  usually with `UNSAFE_TRANSACTION`, so none reaches another call's
+  transaction. Don't use `COPY`: one left open or unread can hold its
+  connection for good, because neither timeout ends it.
 - `caller`: `{ userId, tenantId, roles }`, a copy for this call. IDs are
   UUIDs. `roles` holds only roles the schema's `Role` enum declares.
+
+A forgotten `await` is easy to miss. postgres.js sends a query only when something
+asks for its result, so a bare `` tx`insert …` `` is never sent and the call is
+still `ok`. A helper called without `await` that then fails is an unhandled
+rejection, which ends the Node process by default.
+
+The runner doesn't look for a forgotten `await`, so lint for it in the service's
+build, with [typescript-eslint](https://typescript-eslint.io/getting-started/typed-linting)'s
+rules that use types. A line that turns one off says why:
+
+```js
+// eslint.config.js
+import tseslint from 'typescript-eslint';
+
+export default tseslint.config({
+  files: ['src/**/*.ts'],
+  extends: [tseslint.configs.base],
+  languageOptions: { parserOptions: { projectService: true } },
+  rules: {
+    '@typescript-eslint/no-floating-promises': ['error', { ignoreVoid: false }],
+    '@typescript-eslint/no-misused-promises': 'error',
+  },
+});
+```
+
+They don't flag a promise that ends in `.catch(…)`, one kept in a variable and
+never awaited, or anything typed `any`, so give a handler's `tx` its type.
 
 It returns, or resolves to, the operation's value as the schema describes it.
 An `ID` may be a UUID in any case. A `Date` may be a string or a JS `Date` at
@@ -562,7 +583,7 @@ console.log(service.entities[0].label);
 
 ```
 npm install
-npm test          # build, type-check, unit and database tests
+npm test          # build, type-check, lint, unit and database tests
 npm run test:unit
 ```
 
