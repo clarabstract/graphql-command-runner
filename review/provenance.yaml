@@ -150,8 +150,8 @@ ServiceDefinition:
     way.
   costs: "Each table that can be edited needs a version column and a trigger
     that raises it: three in membership, none in the wishlist. A forgotten
-    trigger is not noticed yet, and outdated edits then go through. A table
-    named differently has to be renamed."
+    trigger is not noticed yet, and outdated edits then go through. Other
+    table names must change."
   alternative:
     text: Each service lists its table and column names.
     gets: A table can keep whatever name it has. It still needs the version column
