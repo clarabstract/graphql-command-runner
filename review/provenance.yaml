@@ -132,19 +132,25 @@ ServiceDefinition:
   added: "a role is marked for chat with @chat on its value in the Role enum; an
     argument that is not a new value says so with @notNewValue; a record that
     can be edited is in a table named as its entity in snake_case, with
-    columns id and version, and its types have a field version: Int!"
+    columns id and version, and its types have a field version: Int!; the
+    table of a record every tenant reads is named the same way; an edit of
+    several records sends each ID again with its version, as a RecordVersion"
   specialist-review:
     specialist: security
-    decision: "2026-12-26, roles, edits and who ran what: approved, with
+    decision: "2026-12-27: @notNewValue on an ID also says that the handler
+      does not change the record it names. Shared records are approved as
+      written. Earlier: 2026-12-26, roles, edits and who ran what: approved, with
       @notNewValue tied to the record the operation acts on."
     why: "2026-12-26: A mark on another enum grants nothing, and no setting can
       change a mark."
-    remaining-risk: "2026-12-26: An author can mark a real new value @notNewValue."
+    remaining-risk: "2026-12-27: Whoever holds a role that may change a shared
+      record, in any tenant, changes what every tenant reads. Look again when
+      people can invite others or give out roles. Earlier: 2026-12-26: An author can mark a real new value @notNewValue."
     checked:
       - spec/api.d.ts, against the approved contract
-    date: 2026-12-26
+    date: 2026-12-27
     outcome: decided
-  title: An editable record has a fixed table name and columns
+  title: Editable and shared records have fixed table names
   gets: The runner finds the record to check without the author writing anything
     about tables. The wishlist and membership tables are already named this
     way.
@@ -223,19 +229,26 @@ TypeDescription:
 OperationDescription:
   origin: own
   added: "how the record an operation acts on is worked out: from an ID the
-    schema ties to the entity, else from the one named id; an ID the schema
-    ties to nothing has no entity, and nothing is guessed"
+    schema ties to the entity, else from the one named id, and from nothing
+    when that leaves more than one or it may be left out; an ID the schema
+    ties to nothing has no entity, and nothing is guessed; actsOnSeveral
+    says which list of records a mutation acts on, and an edit of several
+    takes one version for each record in expectedVersion"
   specialist-review:
     specialist: security
-    decision: "2026-12-26, roles, edits and who ran what: approved as written."
-    why: "2026-12-26: A wrong guess from the name id fails closed for an edit: the
+    decision: "2026-12-27, edits of several records: a list counts only when
+      nothing on the way to it may be null, and the rule for one record is the
+      admin page's, by its marked values and its bare id. Earlier: 2026-12-26,
+      roles, edits and who ran what: approved as written."
+    why: "2026-12-27: A list that may be left out has no versions to compare.
+      Earlier: 2026-12-26: A wrong guess from the name id fails closed for an edit: the
       record is not found and nothing is kept."
     remaining-risk: "2026-12-26: For an operation that is not an edit, a
       mislabelled id puts the wrong entity beside an ID in the record of who
       ran what."
     checked:
       - spec/api.d.ts, against the approved contract
-    date: 2026-12-26
+    date: 2026-12-27
     outcome: decided
 describeService:
   origin: own
@@ -271,13 +284,21 @@ describeService:
 ServiceCheck:
   origin: own
   added: a mutation that changes a property and takes several IDs of that kind
-    of record, in a list or as separate arguments, is refused; an argument
+    of record as separate arguments, not as one list, is refused; an argument
     that is neither the record's ID nor a new value has to say so with
     @notNewValue; an edited entity's spec can't have a property of its own
-    named version
+    named version; an operation that allows a role which the spec of a record
+    every tenant reads doesn't let make that change is refused at the start;
+    so is a second ID of the same kind of record beside the one or the list
+    being changed, even with @notNewValue, a spec that names a role the
+    service doesn't have, and a shared record that links to a tenant's own
   specialist-review:
     specialist: security
-    decision: "2026-12-26, roles, edits and who ran what: every argument of an
+    decision: "2026-12-27, edits of several records: a mutation that changes
+      a property and takes any other ID that refers to the same entity, beside
+      the record or list it acts on, is refused, and @notNewValue on it is not
+      enough. The checks on shared records are approved as written. Earlier:
+      2026-12-26, roles, edits and who ran what: every argument of an
       edit is the record's ID, a new value of one of its properties or marked
       @notNewValue, and a mutation that both creates and changes a record by
       its ID is always refused. Earlier:
@@ -286,7 +307,9 @@ ServiceCheck:
       `@spec` and the `id`, and a `@spec` whose path is mistyped. The format
       already says which object types carry a path, so check that.
       security-entity-field-without-property: upheld."
-    why: "2026-12-26: A reference to another entity, or an input object that hid
+    why: "2026-12-27: Only the record or list acted on has its versions
+      compared, so the handler could change the others unnoticed. Earlier:
+      2026-12-26: A reference to another entity, or an input object that hid
       its fields, let an edit go unprotected. Earlier:
       security-entity-without-spec-unchecked: S1 says a service with sensitive
       or secret properties refuses to start. If the type's entity is never
@@ -302,7 +325,8 @@ ServiceCheck:
       path when the name differs or when they expose a definition or a
       calculated property. It also says the fields the framework adds, such as
       timestamps, aren't declared, so only `id` is exempt."
-    remaining-risk: "2026-12-26: Not caught: a mutation that declares no change
+    remaining-risk: "2026-12-27: An ID with @notNewValue that refers to nothing
+      can still name a record the handler changes. Earlier: 2026-12-26: Not caught: a mutation that declares no change
       and ties no argument, a record found by something other than an ID, a
       second record reached through the first, and a handler that returns an
       old version. Earlier: security-entity-without-spec-unchecked: A plain
@@ -327,22 +351,8 @@ ServiceCheck:
         rences/entity-spec-format.md), \"Defaults\" and \"properties\". The
         bundle holds no entity spec files, so I couldn't run the rule against
         the fixtures' own."
-    date: 2026-12-26
+    date: 2026-12-27
     outcome: decided
-  title: One action can't change a property on several records
-  gets: A change to a property always goes to one record the runner can check,
-    so a bulk edit can't quietly replace what somebody else just changed.
-  costs: '"Move these 20 items to another list" takes 20 calls, and if one
-    fails, the earlier ones stay moved. A service that declares it as one
-    action does not start. None does today. Marking 20 items obtained at once
-    stays possible.'
-  alternative:
-    text: Allow it when no new value is sent, such as "archive these 20 notes".
-      One that sends a value, such as the list to move to, stays refused.
-    gets: Some bulk changes can be one action that happens whole or not at all.
-    costs: Such an action never checks whether a record changed since it was read,
-      as status changes do not today. The runner also has to trust the author
-      to declare every value the action takes.
 ServiceDefinitionError:
   origin: own
   added: unchanged but for the new checks
@@ -416,12 +426,25 @@ CommandRunner:
   added: an edit is checked and its record locked before the handler runs; an
     edit of a record that isn't found still runs its handler, and is internal
     if that ends ok; the message of an outdated edit; the roles that count
-    come from countedRoles, empty for a malformed caller; a missing version
+    come from countedRoles, empty for a malformed caller; for an edit of
+    several records the runner locks them in the order of their IDs and
+    compares every version before the handler runs, so the handler can use
+    one plain UPDATE; one outdated record refuses the whole edit, without
+    saying which record it was; expectedVersion holds exactly the listed IDs,
+    each once, and its order counts when a keyed call is repeated; the
+    runner doesn't notice a handler changing records outside the list; a
+    missing version
     sent as a variable is refused after the scope and role checks, as every
-    other missing variable is
+    other missing variable is; the runner doesn't notice when a shared
+    table's policy lets a change touch no row
   specialist-review:
     specialist: security
-    decision: "2026-12-26, roles, edits and who ran what: approved, with more than
+    decision: "2026-12-27: an edit of several records takes 1 to 1000, each once
+      and each with its version, checked after scope and roles. A response
+      over the limit undoes the whole transaction, the record of who ran it
+      included, and its refusal gives neither the size nor any of the answer.
+      Shared records are approved as written. Earlier: 2026-12-26, roles,
+      edits and who ran what: approved, with more than
       one row for an ID made internal. The order of checks stays: scope,
       roles, then variables, so a missing version sent as a variable is
       refused after them. Earlier: 2026-12-26: a response over RESPONSE_LIMITS
@@ -443,7 +466,9 @@ CommandRunner:
       settles, whatever the outcome, after waiting for its queries and before
       the runner's and the guard's checks; a closed tx refuses a query when it
       would be sent."
-    why: "2026-12-26: Checking scope and role first tells a caller without them
+    why: "2026-12-27: An empty list is often meant as all, and would run with no
+      version compared. The locks are taken before the handler could limit
+      the list. Earlier: 2026-12-26: Checking scope and role first tells a caller without them
       less, and no check depends on whether the record exists. Two rows with
       one ID would let the check vouch for the wrong one. Earlier:
       security-key-table-arguments: S2 accepts one lasting copy of personal
@@ -453,7 +478,9 @@ CommandRunner:
       Hashing the key and the user along with the arguments costs nothing, and
       stops equal arguments from showing as equal hashes in different rows.
       Today's code hashes the arguments alone."
-    remaining-risk: "2026-12-26: What a handler does outside its transaction is
+    remaining-risk: "2026-12-27: A handler can change records outside the list
+      unseen, and up to 1000 rows stay locked until the call ends. Earlier:
+      2026-12-26: What a handler does outside its transaction is
       not undone. Earlier: security-ended-transaction-missed-on-refusal: The
       check changes the answer, not the past: what the handler committed
       stays. A held cursor it committed stays on the connection, and later
@@ -464,8 +491,24 @@ CommandRunner:
       - src/runner.ts, src/caller.ts
       - "security-key-table-arguments: Lines 172-174 and 786-789; S2;
         `src/idempotency.ts:49` and `:91-93`."
-    date: 2026-12-26
+    date: 2026-12-27
     outcome: decided
+  title: One outdated record stops a whole bulk edit
+  gets: Moving 20 items to another list in one action either moves all 20 or
+    none, and never replaces a change somebody else just made. The handler stays one
+    plain UPDATE, because the runner has compared the versions before it runs.
+  costs: If somebody changed one of the 20 since the list was read, nothing is
+    changed, and the answer doesn't say which one it was. The person or chat
+    reads the list again and repeats the whole edit. That should be rare with
+    a few users (a guess). The caller also sends a version for each record,
+    and at most 1000 records at a time.
+  alternative:
+    text: Refuse the same way, but say which records had changed.
+    gets: Only those have to be read again and checked before the edit is
+      repeated.
+    costs: Every surface has to carry a list of IDs in this one refusal, which
+      none does today. It is more to build, and can be added later without
+      breaking anyone.
 createCommandRunner:
   origin: own
   added: that the database counts a version up is not checked yet, so without it
@@ -559,10 +602,24 @@ finding:response-limit-marker-names-refuse-before-run:
     - framework-runtime:requirements.graphql.one-operation-per-document
   date: 2026-12-26
   of: h3Voxl6BEw20ExIS
+EDIT_LIMITS:
+  origin: specialist
+  specialist: security
+  decision: One edit takes at most 1000 records. Another number would do, but
+    there has to be a fixed one.
+  why: The runner locks and compares every record before the handler runs, so a
+    handler can't limit the list, and each record's ID is kept for good in the
+    record of who ran what.
+  remaining-risk: Up to 1000 rows stay locked until the call ends, which only
+    the login's timeouts limit.
+  checked:
+    - spec/api.d.ts, execute and OPERATION_RUN_TABLE_SQL
+  date: 2026-12-27
 OPERATION_RUN_TABLE_SQL:
   origin: specialist
   specialist: security
-  decision: The login may only add rows. Only values of the type ID are kept, as
+  decision: The ID of each run is a random UUID, never the idempotency key and
+    never worked out from the user or the tenant. The login may only add rows. Only values of the type ID are kept, as
     UUIDs, and never a text, a version or a key. Links inside a returned
     record, and IDs the schema ties to nothing, are left out. The time is when
     the transaction began.
@@ -577,7 +634,7 @@ OPERATION_RUN_TABLE_SQL:
   checked:
     - spec/api.d.ts, against the approved contract
     - src/idempotency.ts, src/startup-check.ts
-  date: 2026-12-26
+  date: 2026-12-27
 finding:refers-to-an-entity-unclear:
   origin: specialist
   specialist: security
@@ -592,3 +649,30 @@ finding:refers-to-an-entity-unclear:
     - spec/api.d.ts, actsOn, takesIdOf and OPERATION_RUN_TABLE_SQL
   date: 2026-12-26
   of: twdZXWKfXMp85g4z
+finding:one-id-beside-list-edits-unversioned:
+  origin: specialist
+  specialist: security
+  decision: Upheld. A mutation that changes a property of an entity, or edits it, and takes any other ID that refers to that entity itself is refused at the start, beside the record or list it acts on. @notNewValue on that ID is not enough.
+  why: Only the record or list acted on has its versions compared, so the handler could change the others unnoticed.
+  checked:
+    - spec/api.d.ts, edit_record_unclear and @notNewValue
+  date: 2026-12-27
+  of: rg-I7tPjWRQXsznw
+finding:several-list-nullability-open:
+  origin: specialist
+  specialist: security
+  decision: Upheld. A list, or a single ID, counts only when nothing on the way to it may be null. Anything else is refused at the start. A list with no ID in it, or with more than 1000, is bad input.
+  why: A list that may be left out has no versions to compare, and an empty one is often meant as all.
+  checked:
+    - spec/api.d.ts, actsOn, actsOnSeveral and step 4 of execute
+  date: 2026-12-27
+  of: x5tln8RdX7_tvyhw
+finding:several-id-check-step-for-inline-values:
+  origin: specialist
+  specialist: security
+  decision: Upheld. The check that the versions match the list is always made at step 4, after scope and roles, wherever the values are written.
+  why: A caller without the scope or role then gets the same refusal whatever they sent.
+  checked:
+    - spec/api.d.ts, step 4 of execute
+  date: 2026-12-27
+  of: 0Al1XjM2ATXUL_VD

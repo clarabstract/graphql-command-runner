@@ -3,7 +3,7 @@
   "reviewer": "clara",
   "skill": "spec-component",
   "scope": "graphql-command-runner",
-  "rated": "2026-12-26",
+  "rated": "2026-12-27",
   "items": {
     "OUTCOME_CODES": {
       "factors": {
@@ -166,11 +166,11 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Chat marks and versions are required; directive names and the table naming convention are the writer's, and naming is no security decision"
+          "why": "Security approved the marks and shared records; finding tables by the entity name is still the writer's choice"
         },
         "uncertainty": {
           "value": "medium",
-          "why": "No source for finding the table by the entity's name; letting the service declare the table name was not mentioned"
+          "why": "No source for naming editable and shared tables after the entity; declaring table names is a real alternative"
         },
         "impact": {
           "value": "medium",
@@ -241,32 +241,32 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Security decided what edit arguments must be; refusing every change to several records picked by ID goes beyond that decision"
+          "why": "Lists with a version each are now allowed, as the reviewer asked; security decided what else is refused"
         },
         "uncertainty": {
-          "value": "medium",
-          "why": "The requirement speaks of one record and versions only for new values; bulk changes with none could be allowed, and that is not weighed"
+          "value": "low",
+          "why": "The remaining refusals follow the requirement and the security decisions"
         },
         "impact": {
           "value": "medium",
-          "why": "No service could offer a bulk change by ID; allowing it later is compatible but services get designed around it"
+          "why": "Decides which services start; loosening a refusal later is compatible"
         },
         "leverage": {
-          "value": "high",
-          "why": "Decides which operations a service may have at all, which is functionality"
+          "value": "low",
+          "why": "Security, which decides alone, covered the added checks"
         }
       },
       "specialist": null,
-      "level": "review",
+      "level": "skip",
       "route": "reviewer",
-      "step": 3
+      "step": 4
     },
     "ServiceDefinitionError": {
       "factors": {
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Only reference tags for the new requirements are added"
+          "why": "Only reference tags for requirements the new checks serve are added"
         },
         "uncertainty": {
           "value": "low",
@@ -366,32 +366,32 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Edit checking, locking and the run record are required; the order and the odd cases are the writer's, approved by security"
+          "why": "Lists with versions are the reviewer's; the runner doing the whole check, and a refusal naming no record, are the writer's"
         },
         "uncertainty": {
-          "value": "low",
-          "why": "The order and cases are stated and security decided each"
+          "value": "medium",
+          "why": "The reviewer spoke of the update SQL honouring versions; naming the changed records in a refusal isn't weighed"
         },
         "impact": {
-          "value": "high",
-          "why": "Every call of every service runs by these rules"
+          "value": "medium",
+          "why": "Fixes how handlers write bulk updates and what a caller learns when one is refused"
         },
         "leverage": {
           "value": "low",
-          "why": "Security, which decides alone, approved the added parts"
+          "why": "Security, which decides alone, covered the item"
         }
       },
       "specialist": null,
-      "level": "skip",
+      "level": "maybe",
       "route": "reviewer",
-      "step": 4
+      "step": 3
     },
     "createCommandRunner": {
       "factors": {
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Security approved, with conditions, leaving the version-counting check out for now"
+          "why": "Security approved leaving the version-counting check out; telling the startup check about shared tables follows the requirement"
         },
         "uncertainty": {
           "value": "low",
@@ -541,19 +541,19 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "The runner is required to say which record and version argument; how it works that out is the writer's, approved by security as written"
+          "why": "Lists with a version each are the reviewer's idea; security decided which values and lists count"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Each rule is stated, and security accepted the fallback to the value named id"
+          "why": "Each rule is stated, and nothing is guessed where the schema leaves it open"
         },
         "impact": {
           "value": "medium",
-          "why": "Decides which operations are version-checked and offered on a record"
+          "why": "Decides which operations are version-checked and offered on records"
         },
         "leverage": {
           "value": "low",
-          "why": "Security, which decides alone, approved the item"
+          "why": "Security, which decides alone, decided the added rules"
         }
       },
       "specialist": null,
@@ -591,25 +591,50 @@
         "decided": {
           "value": "partly",
           "origin": "specialist",
-          "why": "Security fixed rights, what is kept and the time; the column and record-list shapes are the writer's, from the requirement's contents"
+          "why": "Security decided rights, what is kept, the time and the random run ID; column shapes follow the requirement"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Columns follow the requirement one for one; the open wording about references is rated on its finding"
+          "why": "Columns follow the requirement one for one and the reference rule is now settled"
         },
         "impact": {
           "value": "medium",
           "why": "A permanent table in every service database, changed later only by migration"
         },
         "leverage": {
-          "value": "medium",
-          "why": "General architecture, though security decides alone and covered what is kept"
+          "value": "low",
+          "why": "A specialist that decides alone covered the item"
         }
       },
       "specialist": null,
       "level": "skip",
       "route": "reviewer",
       "step": 4
+    },
+    "EDIT_LIMITS": {
+      "factors": {
+        "decided": {
+          "value": "yes",
+          "origin": "specialist",
+          "why": "The security specialist, which decides alone, set the 1000 records and that the number is fixed"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "The text matches the decision"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "A larger edit is refused on every surface; raising the number later is compatible"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "A specialist that decides alone covered the item"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 1
     }
   }
 }
