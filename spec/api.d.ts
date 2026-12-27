@@ -28,9 +28,10 @@ export type Surface =
  *   framework's `NotFound`, or it returns one nullable entity and
  *   its handler gave null.
  * - `declaredError`: the first of its declared errors is any other.
- * - `badInput`: the document or an argument was refused, or the
- *   token check couldn't settle on a tenant, such as when the token
- *   lists several and marks no default, and the request names none.
+ * - `badInput`: the document or an argument was refused, the
+ *   response would be over `RESPONSE_LIMITS`, or the token check
+ *   couldn't settle on a tenant, such as when the token lists
+ *   several and marks no default, and the request names none.
  *   So is a request that names a tenant by a malformed ID, or a tool
  *   call whose argument and header name different tenants.
  * - `unauthenticated`: the request has no valid token. Only a
@@ -156,23 +157,76 @@ export declare const OUTCOME_CODES: {
 };
 
 /**
- * The largest document the runner takes, whoever wrote it.
+ * The largest document the runner takes, whoever wrote it. The
+ * numbers are fixed: no option, service or request changes them.
+ * They are applied in this order, before anything else is checked
+ * about the document, and the first one it is over refuses it:
  *
  * - `maxTokens`: GraphQL tokens in the text, comments not counted.
+ *   Counted while the text is parsed, which stops at the limit.
  * - `maxDepth`: levels of nesting. The operation's own braces are
- *   level 1 and each selection set inside adds one, with a fragment
- *   counted where it is spread. Lists and objects nested in one
- *   argument value, and lists in one variable's type, are counted
- *   on their own against the same limit.
+ *   level 1. Each pair of braces inside adds one, a field's and an
+ *   inline fragment's alike. A named fragment's own braces add
+ *   none: what is in them counts at the level where it is spread.
+ *   Lists and objects nested in one argument value, and lists in
+ *   one variable's type, are counted on their own against the same
+ *   limit. Each fragment is measured once, however often it is
+ *   spread, and measuring stops at the limit, so a short document
+ *   whose fragments multiply costs no more to measure than any
+ *   other.
+ * - `maxFields`: fields the operation selects, its root field
+ *   included, with each fragment's fields counted again everywhere
+ *   it is spread. Every field counts as written: each alias, each
+ *   repeat and each `__typename`, whatever `@skip` and `@include`
+ *   say. Counting stops at the limit, so a short document whose
+ *   fragments multiply costs no more to refuse than any other.
  *
- * The full introspection query graphql-js generates fits.
+ * A fragment that leads back to itself is refused. No count
+ * follows it round: each ends on such a document as on any other.
+ *
+ * The full introspection query graphql-js generates fits, whichever
+ * parts its options add, at its default type depth of 9.
+ *
+ * None of these bounds the size of a response. `RESPONSE_LIMITS`
+ * does.
  *
  * @spec(partly: "framework-runtime:requirements.graphql.one-operation-per-document")
- * Bounding the size of a request body is each surface's.
+ * Bounding the size of a request body, before any of this, is the
+ * host's.
  */
 export declare const DOCUMENT_LIMITS: {
   readonly maxTokens: 10000;
   readonly maxDepth: 16;
+  readonly maxFields: 500;
+};
+
+/**
+ * The largest GraphQL response the runner builds. The number is
+ * fixed: no option, service or request changes it.
+ *
+ * - `maxCharacters`: the lengths of every key and every value in
+ *   `response.data`, added up, each counted every time it
+ *   appears. A key and a text value count as JavaScript's
+ *   `length` gives them, an empty text value as 1; a number,
+ *   true, false and null count the length of their JSON text.
+ *   Quotes, commas, colons, brackets and escapes count nothing,
+ *   so the response as text is several times larger than the
+ *   limit at most.
+ *
+ * `DOCUMENT_LIMITS` can't bound this: a document may select one
+ * field under hundreds of aliases, so a response can be hundreds
+ * of times the size of the records it is read from. Counting
+ * stops at the limit, before the response is copied or written
+ * out as text. `result` isn't counted by itself, but a call over
+ * the limit gives none, so a page too large for GraphQL is
+ * refused on every surface.
+ *
+ * @spec(partly: "framework-runtime:requirements.graphql.one-operation-per-document")
+ * `DOCUMENT_LIMITS` refuses what it can before anything runs. This
+ * refuses the rest once the size is known, and keeps nothing.
+ */
+export declare const RESPONSE_LIMITS: {
+  readonly maxCharacters: 4000000;
 };
 
 /**
@@ -395,13 +449,6 @@ export interface ServiceDefinition {
    * https://github.com/clarabstract/spec-component/blob/v0.5/references/entity-spec-format.md
    */
   readonly entitySpecs: readonly string[];
-  /**
-   * Documents to register, by name, such as those the service's
-   * clients send. Each is checked as `execute` would check it, so
-   * a service whose schema no longer fits one doesn't start.
-   * Registering gives no other way to run it. Default: none.
-   */
-  readonly documents?: { readonly [name: string]: string };
 }
 
 /**
@@ -826,10 +873,8 @@ export declare function describeService(
  *   type, or a union or interface holding one. Object:
  *   `<type>.<field>`.
  * - `response_document_too_large`: the generated document is over
- *   `DOCUMENT_LIMITS`.
- * - `document_refused`: `execute` would refuse a registered
- *   document at its step 1, whoever sent it, a malformed value
- *   written in it included. Object: its name.
+ *   one of `DOCUMENT_LIMITS`, which are never raised to fit a
+ *   service.
  * - `object_type_without_spec`: an object type has no `@spec` whose
  *   `path` is `entities.<entity>`, `value-types.<value-type>` or
  *   `<package>:value-types.<value-type>`, so whether it is an entity
@@ -913,7 +958,6 @@ export type ServiceCheck =
   | 'field_takes_arguments'
   | 'root_type_returned'
   | 'response_document_too_large'
-  | 'document_refused'
   | 'object_type_without_spec'
   | 'entity_spec_invalid'
   | 'entity_spec_missing'
@@ -959,36 +1003,24 @@ export declare class ServiceDefinitionError extends Error {
  * Why the startup check couldn't vouch for the database, apart from
  * a gap in the tenant wall:
  *
- * - `connection_not_named`: `options` has a `wallCheck` property that
- *   doesn't name a connection, as `CommandRunnerOptions` says.
- * - `connection_failed`: the named connection's URL isn't valid, or
- *   it couldn't connect or broke.
- * - `pool_failed`: `sql` couldn't connect or broke, or its attempt at
- *   the lock ended in anything but a yes or a no.
+ * - `pool_failed`: `sql` couldn't connect or broke, or a query of
+ *   the check failed on it.
  * - `timed_out`: the check didn't finish within 30 seconds.
- * - `different_login`: `session_user` differs between the named
- *   connection and `sql`.
- * - `different_database`: the two don't reach the same live
- *   database.
  * - `key_table_unusable`: some mutation takes `idempotencyKey`, and
  *   `schemas` hold no `idempotency_key` table as
  *   `IDEMPOTENCY_KEY_TABLE_SQL` makes it, or the login lacks
  *   `SELECT`, `INSERT` or `UPDATE` on it.
  */
 export type StartupCheckFailure =
-  | 'connection_not_named'
-  | 'connection_failed'
   | 'pool_failed'
   | 'timed_out'
-  | 'different_login'
-  | 'different_database'
   | 'key_table_unusable';
 
 /**
  * Rejected by `createCommandRunner` when the startup check couldn't
  * vouch for the database. The message says what was found, with the
  * driver's error code if there is one. Neither it nor any property
- * holds the connection's URL or password.
+ * holds the database's address or password.
  *
  * @spec(partly: "framework-runtime:requirements.tenancy.unguarded-table-refused")
  * @spec(partly: "framework-runtime:requirements.tenancy.privileged-login-refused")
@@ -1071,7 +1103,18 @@ export interface CommandRunnerOptions extends ServiceDefinition {
   readonly handlers: { readonly [operation: string]: Handler };
   /**
    * The pool every operation's transaction uses, logged in as the
-   * service's login. The runner never closes it.
+   * service's login. The startup check runs on it too, so what is
+   * checked is what handlers use. The runner never closes it.
+   *
+   * It must be made from the service's one database address,
+   * and that address must go straight to the database, not
+   * through a pooler. Then every connection of the pool has the
+   * login and database the startup check saw. Through a pooler
+   * that isn't sure: it can give the check one database or login
+   * and a handler another, and the check would pass for a
+   * database handlers don't use.
+   * The runner is given a pool and not an address, so it can't
+   * tell and doesn't check. Whoever makes the pool must.
    */
   readonly sql: Sql;
   /**
@@ -1081,22 +1124,6 @@ export interface CommandRunnerOptions extends ServiceDefinition {
    * `['public']`.
    */
   readonly schemas?: readonly string[];
-  /**
-   * Names the connection the startup check runs on, such as one that
-   * goes round a pooler. Giving it at all names one. If `options` has
-   * a `wallCheck` property whose value is undefined, null or anything
-   * but an object, or whose `connectionUrl` is missing, undefined,
-   * not a string, empty or only white space, such as from a missing
-   * environment variable, the start is refused as
-   * `connection_not_named`. Only when `options` has no `wallCheck`
-   * property does the check run on `sql`.
-   */
-  readonly wallCheck?:
-    | {
-        /** A `postgres://` URL for the same login and database. */
-        readonly connectionUrl: string | undefined;
-      }
-    | undefined;
   /**
    * Called once for each `internal` outcome. If it throws, or returns
    * a promise that rejects, that is ignored; a promise is never
@@ -1154,7 +1181,8 @@ export interface DeclaredErrorValue {
 /**
  * How a call ended. `response` is for GraphQL and holds what the
  * document selected. Everything else is for the other surfaces, and
- * is the same whatever the document selected.
+ * is the same whatever the document selected, unless its response
+ * is over `RESPONSE_LIMITS`.
  *
  * - `result` is the operation's value as `responseShape` describes
  *   it: every field, in wire form, each link as a bare ID. It is
@@ -1211,21 +1239,25 @@ export interface CommandRunner {
    * the outcome:
    *
    * 1. The document is `badInput` when it is over
-   *    `DOCUMENT_LIMITS`, doesn't parse or isn't valid for the
-   *    schema; when it doesn't hold exactly one operation
-   *    definition selecting exactly one root field; when it selects
-   *    anything but `id` and `__typename` on a link; or when it
-   *    gives one field of one type more than one response key. That
-   *    is counted over the whole document, fragments included, by the
-   *    type the field is selected on and the field's name:
-   *    `a: title b: title` on one type is refused, and so is `title`
-   *    in one place and `t: title` in another. Renaming a field the
-   *    same way everywhere is fine. It holds for introspection too,
-   *    and `@skip` and `@include` don't change it.
+   *    `DOCUMENT_LIMITS`, which come first and in their own order;
+   *    when it doesn't parse or isn't valid for the schema, a
+   *    fragment that leads back to itself included; when it doesn't
+   *    hold exactly one operation definition selecting exactly one
+   *    root field; when it selects anything but `id` and
+   *    `__typename` on a link; or when it nests introspection too
+   *    deeply, as below.
    *    For the one-root-field rule, root fields are counted as
    *    written: each alias, each repeat, each field reached through a
-   *    fragment, and `__typename` beside another field, whatever
-   *    `@skip` and `@include` say.
+   *    named or inline fragment, and `__typename`, `__schema` or
+   *    `__type` beside another field, whatever `@skip` and
+   *    `@include` say. So introspection never shares a document with
+   *    an operation. Below the root, a field may have any number of
+   *    aliases, and each counts toward `maxFields`.
+   *    Introspection is nested too deeply when `fields`,
+   *    `interfaces`, `possibleTypes` and `inputFields`, in any mix,
+   *    stand three deep inside one another under `__schema` or
+   *    `__type`, fragments followed. Two deep is allowed. This is
+   *    graphql-js's `MaxIntrospectionDepthRule`.
    *    A value written in the document, a variable's default
    *    included, is checked here by step 4's rules, so a malformed
    *    one is `badInput` whatever the caller's scopes and roles.
@@ -1262,6 +1294,15 @@ export interface CommandRunner {
    * connection lost during the commit, when all of it may remain.
    * Both are `internal`, except as described below for a handler
    * that ends it after it has settled.
+   *
+   * **A response over `RESPONSE_LIMITS`.** A call that would be
+   * `ok`, `notFound` or `declaredError` is `badInput` instead,
+   * with a message that says to select less or ask for a
+   * smaller page. As for any outcome but `ok`, nothing the
+   * handler wrote remains and no result is remembered for its
+   * key. This holds for every document, the generated ones and
+   * introspection included, and for a keyed repeat, which leaves
+   * the result remembered for its key as it was.
    *
    * **A handler that ends the transaction.** pg-tenant-guard looks
    * for this only when the work it runs resolves, and to roll back a
@@ -1306,10 +1347,14 @@ export interface CommandRunner {
    * opens itself.
    *
    * A document whose one root field is `__schema`, `__type` or
-   * `__typename` is introspection. It skips steps 2 and 3, opens no
-   * transaction and is `ok` for any caller, on purpose: it shows the
-   * service's operations, roles and descriptions, and no tenant's
-   * data. Step 1 applies to it in full, which bounds its cost.
+   * `__typename` is introspection. It skips steps 2 and 3, runs no
+   * handler, opens no transaction and is `ok` for any caller,
+   * unless step 1 or `RESPONSE_LIMITS` refuses it, on purpose: it
+   * shows the service's operations, roles and descriptions, and no
+   * tenant's data. A very large schema can then only be read in
+   * parts. It still needs a `Caller`, so a request without a
+   * valid token gets none of it. Step 1 applies to it in full,
+   * which bounds its cost.
    *
    * **The caller** is checked before step 1. One that is missing,
    * whose IDs are missing or aren't in wire form, or whose roles or
@@ -1370,34 +1415,12 @@ export interface CommandRunner {
  * check passes. The service's definition is checked first, with no
  * database. Then, within 30 seconds in all:
  *
- * - pg-tenant-guard's `assertTenantWall` runs on the connection
- *   `wallCheck` names, or on `sql` when it names none. A named
- *   connection that fails refuses the start; `sql` is never tried
- *   in its place.
- * - When one is named, the runner proves that `sql` reaches the same
- *   live database. The named connection is one connection, opened
- *   once: the wall check and the lock below both run on it, and if it
- *   breaks or would have to be reopened between them the start is
- *   refused as `connection_failed`. In a transaction, it takes an
- *   exclusive transaction-level advisory lock on a 64-bit key from a
- *   cryptographic random source, new for each start, and holds it
- *   until `sql` has answered. Meanwhile a transaction on `sql` calls
- *   `pg_try_advisory_xact_lock` with the same key. Only the answer
- *   `false`, meaning the key is already held, is proof. `true`
- *   refuses the start as `different_database`. An error, a lost
- *   connection or no answer is never proof, and refuses it as
- *   `pool_failed`, or `timed_out` when the 30 seconds run out.
- *   `session_user` is read in those same two transactions and must be
- *   the same in both, or the start is refused as `different_login`.
- *   Names of databases and servers aren't compared, so a branch or a
- *   replica with the same names is refused.
- * - When none is named, the wall check runs on `sql` itself, so there
- *   is no second connection to compare and no proof is made.
+ * - pg-tenant-guard's `assertTenantWall` runs on `sql`, the pool
+ *   handlers use. There is no second connection to name.
  * - When a mutation takes `idempotencyKey`, the key table must be
  *   there and usable by the login.
  *
- * It writes nothing to the database. The named connection is closed
- * before the promise settles.
+ * It writes nothing to the database.
  *
  * Requires PostgreSQL 15 or later, which the startup check enforces
  * through pg-tenant-guard.
@@ -1420,8 +1443,9 @@ export interface CommandRunner {
  * @spec(framework-runtime:requirements.author.reserved-argument-names)
  * @spec(framework-runtime:requirements.auth.roles-allowed)
  * @spec(framework-runtime:requirements.responses.unsupported-shapes-refused)
- * @spec(framework-runtime:requirements.graphql.one-operation-per-document)
- * @spec(framework-runtime:requirements.graphql.links-are-ids)
+ * @spec(partly: "framework-runtime:requirements.graphql.one-operation-per-document")
+ * @spec(partly: "framework-runtime:requirements.graphql.links-are-ids")
+ * Refusing a caller's document is `execute`'s.
  * @spec(partly: "framework-runtime:requirements.tenancy.unguarded-table-refused")
  * @spec(partly: "framework-runtime:requirements.tenancy.privileged-login-refused")
  * Finding the gaps is pg-tenant-guard's. Not serving when this
