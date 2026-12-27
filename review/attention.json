@@ -10,19 +10,19 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "The text was in the approved contract; the only addition, an over-limit response as bad input, is the security specialist's"
+          "why": "The outdated outcome is required and security approved it; the code chosen for it on each surface is the writer's"
         },
         "uncertainty": {
           "value": "low",
-          "why": "The addition repeats what the response limit says"
+          "why": "Each code is the usual one for a conflict, and sharing codes with a declared error matches the requirement"
         },
         "impact": {
-          "value": "low",
-          "why": "One more cause under a code that already exists, easy to change"
+          "value": "medium",
+          "why": "Public codes that every surface and caller branches on"
         },
         "leverage": {
-          "value": "low",
-          "why": "A specialist that decides alone covered the added part"
+          "value": "medium",
+          "why": "General API design, with conventional values and little to choose"
         }
       },
       "specialist": null,
@@ -60,19 +60,19 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Accepted in answers.yaml (not yet a told entry in provenance) by the reviewer, and its text hasn't changed since"
+          "why": "The only change, the expected version counting among the hashed arguments, is a security condition"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Nothing added since the accept"
+          "why": "It restates that condition and the retry requirement"
         },
         "impact": {
-          "value": "medium",
-          "why": "A table in every service database; changing it later needs a migration in each one"
+          "value": "low",
+          "why": "A comment on what is hashed; the table is as before"
         },
         "leverage": {
-          "value": "medium",
-          "why": "General architecture, but already accepted"
+          "value": "low",
+          "why": "Nothing new to choose"
         }
       },
       "specialist": null,
@@ -85,11 +85,11 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Accepted in answers.yaml (not yet a told entry in provenance) before the replan; everything added since comes from the plan's ownership change or conditions F1 to F5 and the specialist's role fix"
+          "why": "Which roles count is required, and security set that the runner alone drops them and approved the text"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Each added sentence traces to the plan or a specialist condition"
+          "why": "The text matches the requirement and the sign-in conditions"
         },
         "impact": {
           "value": "high",
@@ -97,7 +97,7 @@
         },
         "leverage": {
           "value": "low",
-          "why": "Its open questions were settled by the plan and the security specialist"
+          "why": "Security, which decides alone, covered the change"
         }
       },
       "specialist": null,
@@ -166,44 +166,44 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "The plan's requirements no longer mention registered documents; removing the option from the contract is the agent's"
+          "why": "Chat marks and versions are required; directive names and the table naming convention are the writer's, and naming is no security decision"
         },
         "uncertainty": {
-          "value": "low",
-          "why": "The plan dropped registered documents from the requirements and from what the runner owns"
+          "value": "medium",
+          "why": "No source for finding the table by the entity's name; letting the service declare the table name was not mentioned"
         },
         "impact": {
-          "value": "low",
-          "why": "An optional property can be added back without breaking any service"
+          "value": "medium",
+          "why": "Every service's migrations must follow the table and column names, and renaming tables later needs a migration"
         },
         "leverage": {
           "value": "medium",
-          "why": "General architecture; the plan change already settles what the runner is asked to do"
+          "why": "General architecture and what a service author must write, in one small corner"
         }
       },
       "specialist": null,
-      "level": "skip",
+      "level": "maybe",
       "route": "reviewer",
-      "step": 4
+      "step": 3
     },
     "ServiceDescription": {
       "factors": {
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Entities are required by the plan; the list of types and what it leaves out are the agent's"
+          "why": "The admin scope and chat marks are required and security approved them; the field shapes are the writer's"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Both additions match what the plan says the runner describes"
+          "why": "Two plain fields that follow the requirement"
         },
         "impact": {
           "value": "medium",
-          "why": "The admin UI builds on it, and it is the framework's own consumer"
+          "why": "The host, surfaces and admin page build on it, and fields can be added later"
         },
         "leverage": {
           "value": "low",
-          "why": "Two added lists whose contents are rated on their own items"
+          "why": "Security covered the added part, and the shape leaves little to choose"
         }
       },
       "specialist": null,
@@ -216,19 +216,19 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Label and admin statements are required; how the description states what a label needs is the agent's"
+          "why": "Only the required edit refusals and which part of the framework does the rest are newly said"
         },
         "uncertainty": {
           "value": "low",
-          "why": "The promise now stops at the label's own properties and says a linked label takes another read"
+          "why": "Markers and a sentence that match the new checks"
         },
         "impact": {
-          "value": "medium",
-          "why": "The admin UI relies on what this says it is given"
+          "value": "low",
+          "why": "No behaviour of its own changes here"
         },
         "leverage": {
-          "value": "medium",
-          "why": "The substance of what counts as returned is the label check, rated on ServiceCheck"
+          "value": "low",
+          "why": "Nothing to choose"
         }
       },
       "specialist": null,
@@ -241,40 +241,40 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Accepted by the reviewer; since then one check is gone with registered documents, and the limits are said never to be raised"
+          "why": "Security decided what edit arguments must be; refusing every change to several records picked by ID goes beyond that decision"
         },
         "uncertainty": {
-          "value": "low",
-          "why": "Both changes follow the removal and the security specialist's fixed limits"
+          "value": "medium",
+          "why": "The requirement speaks of one record and versions only for new values; bulk changes with none could be allowed, and that is not weighed"
         },
         "impact": {
-          "value": "low",
-          "why": "A check for an option that is gone; nothing else about which services start is new in the text"
+          "value": "medium",
+          "why": "No service could offer a bulk change by ID; allowing it later is compatible but services get designed around it"
         },
         "leverage": {
-          "value": "low",
-          "why": "Nothing new left to choose"
+          "value": "high",
+          "why": "Decides which operations a service may have at all, which is functionality"
         }
       },
       "specialist": null,
-      "level": "skip",
+      "level": "review",
       "route": "reviewer",
-      "step": 4
+      "step": 3
     },
     "ServiceDefinitionError": {
       "factors": {
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "The text was approved; the only change is a reference tag for the label requirement"
+          "why": "Only reference tags for the new requirements are added"
         },
         "uncertainty": {
           "value": "low",
-          "why": "The tag matches the new label checks"
+          "why": "The tags match the new checks"
         },
         "impact": {
           "value": "low",
-          "why": "A traceability tag, easy to change"
+          "why": "Traceability tags, easy to change"
         },
         "leverage": {
           "value": "low",
@@ -289,27 +289,27 @@
     "StartupCheckError": {
       "factors": {
         "decided": {
-          "value": "partly",
-          "origin": "own",
-          "why": "Accepted before; reasons about a second connection are gone with it, and a failed check query counts as a pool failure"
+          "value": "yes",
+          "origin": "specialist",
+          "why": "Security decided when the start is refused; only the two reason names are the writer's"
         },
         "uncertainty": {
           "value": "low",
-          "why": "With one pool those reasons can't happen"
+          "why": "The text matches that decision"
         },
         "impact": {
-          "value": "low",
-          "why": "Reason names for startup diagnostics, easy to change"
+          "value": "medium",
+          "why": "Guards the record of who ran what at startup"
         },
         "leverage": {
           "value": "low",
-          "why": "Startup diagnostics, outside the reviewer's areas"
+          "why": "Security, which decides alone, covered it"
         }
       },
       "specialist": null,
       "level": "skip",
       "route": "reviewer",
-      "step": 4
+      "step": 1
     },
     "FailureRecord": {
       "factors": {
@@ -366,19 +366,19 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "The changed rules on introspection, aliases, root fields and large responses on every surface are the security specialist's decisions"
+          "why": "Edit checking, locking and the run record are required; the order and the odd cases are the writer's, approved by security"
         },
         "uncertainty": {
           "value": "low",
-          "why": "The text matches those decisions, introspection refused by the response limit included"
+          "why": "The order and cases are stated and security decided each"
         },
         "impact": {
-          "value": "medium",
-          "why": "Every surface and caller relies on what is refused; loosening later is compatible"
+          "value": "high",
+          "why": "Every call of every service runs by these rules"
         },
         "leverage": {
           "value": "low",
-          "why": "A specialist that decides alone covered the changed parts"
+          "why": "Security, which decides alone, approved the added parts"
         }
       },
       "specialist": null,
@@ -391,19 +391,19 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "The specialist retired the two-connection proof; the check now runs on the handlers' pool alone"
+          "why": "Security approved, with conditions, leaving the version-counting check out for now"
         },
         "uncertainty": {
           "value": "low",
-          "why": "With one pool there is no second connection to compare"
+          "why": "The gap is stated plainly and was decided knowingly"
         },
         "impact": {
-          "value": "medium",
-          "why": "The startup check guards the tenant wall and now relies on a direct address nothing checks"
+          "value": "high",
+          "why": "On a table that does not count versions, an outdated edit silently goes through"
         },
         "leverage": {
           "value": "low",
-          "why": "A specialist that decides alone covered the changed part"
+          "why": "Security, which decides alone, decided it"
         }
       },
       "specialist": null,
@@ -516,19 +516,19 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "The plan asks what each type, field and enum value refers to; the matching rules by path and by name are the agent's"
+          "why": "Security decided an input field refers only by its own path; the ID-taking member field and the version rule are the writer's"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Each rule is stated, and anything unmatched is null"
+          "why": "Both follow from the rules for operation arguments and from version not being in the entity spec"
         },
         "impact": {
           "value": "medium",
-          "why": "The admin UI depends on the matching, though the rules can be widened later"
+          "why": "The admin page uses it to offer records, and it can be widened later"
         },
         "leverage": {
           "value": "medium",
-          "why": "Mechanism for reading the schema, within general architecture, with no user-facing choice"
+          "why": "Data contract between the framework's own parts"
         }
       },
       "specialist": null,
@@ -541,25 +541,25 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "The plan asks what each operation refers to; leaving out which argument names the record is the agent's"
+          "why": "The runner is required to say which record and version argument; how it works that out is the writer's, approved by security as written"
         },
         "uncertainty": {
-          "value": "medium",
-          "why": "Saying nothing about which argument identifies the record is a choice with a reasonable alternative: the runner working it out"
+          "value": "low",
+          "why": "Each rule is stated, and security accepted the fallback to the value named id"
         },
         "impact": {
           "value": "medium",
-          "why": "Decides how much the admin UI must work out to offer operations on a record; fields can be added later"
+          "why": "Decides which operations are version-checked and offered on a record"
         },
         "leverage": {
-          "value": "medium",
-          "why": "The split between runner and admin UI is architecture; what people are offered is settled by the requirement"
+          "value": "low",
+          "why": "Security, which decides alone, approved the item"
         }
       },
       "specialist": null,
-      "level": "maybe",
+      "level": "skip",
       "route": "reviewer",
-      "step": 3
+      "step": 4
     },
     "RESPONSE_LIMITS": {
       "factors": {
@@ -585,6 +585,31 @@
       "level": "maybe",
       "route": "reviewer",
       "step": 3
+    },
+    "OPERATION_RUN_TABLE_SQL": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "specialist",
+          "why": "Security fixed rights, what is kept and the time; the column and record-list shapes are the writer's, from the requirement's contents"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Columns follow the requirement one for one; the open wording about references is rated on its finding"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "A permanent table in every service database, changed later only by migration"
+        },
+        "leverage": {
+          "value": "medium",
+          "why": "General architecture, though security decides alone and covered what is kept"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
     }
   }
 }

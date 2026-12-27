@@ -4,23 +4,31 @@ OUTCOME_CODES:
   origin: own
   specialist-review:
     specialist: security
-    decision: "security-mcp-unnamed-tenant-too-wide: added, and revised the same
-      day. The MCP exception for a request that names no tenant is limited to a
-      token that lists at least one tenant and marks no default, so the token
-      check can't choose. That includes a token left with one tenant because one
-      listed twice was dropped. Such a request has no Caller."
-    why: "As written, it also fits a token that lists no tenant at all, or marks
-      a default it doesn't list. The plan refuses both as not allowed. No
-      tenant's data is exposed, because a tool call still needs a tenant, but a
-      token the plan refuses would be served. The first wording would also have
-      refused the token left with one tenant, so its MCP client could never list
-      the tool whose argument names the tenant. Letting it through is safe:
-      nothing runs until the token check accepts a named tenant."
+    decision: "2026-12-26, roles, edits and who ran what: the outdated outcome is
+      approved. Earlier: security-mcp-unnamed-tenant-too-wide: added, and
+      revised the same day. The MCP exception for a request that names no
+      tenant is limited to a token that lists at least one tenant and marks no
+      default, so the token check can't choose. That includes a token left
+      with one tenant because one listed twice was dropped. Such a request has
+      no Caller."
+    why: "2026-12-26: Only a caller who could run the edit and can see the record
+      ever gets it, and it says nothing the record holds. Earlier: As written,
+      it also fits a token that lists no tenant at all, or marks a default it
+      doesn't list. The plan refuses both as not allowed. No tenant's data is
+      exposed, because a tool call still needs a tenant, but a token the plan
+      refuses would be served. The first wording would also have refused the
+      token left with one tenant, so its MCP client could never list the tool
+      whose argument names the tenant. Letting it through is safe: nothing
+      runs until the token check accepts a named tenant."
     checked:
-      - "The contract, the values page and
-        framework-runtime:requirements.auth.caller-from-token."
-    date: 2026-12-15
+      - spec/api.d.ts, against the approved contract
+      - The contract, the values page and
+        framework-runtime:requirements.auth.caller-from-token.
+    date: 2026-12-26
     outcome: decided
+  added: "the codes for an outdated edit: CONFLICT on GraphQL, 409 on REST and
+    -32009 on JSON-RPC as for a declared error, aborted on Connect, isError on
+    MCP"
 DOCUMENT_LIMITS:
   origin: specialist
   specialist: security
@@ -85,27 +93,32 @@ IDEMPOTENCY_KEY_TABLE_SQL:
         `src/idempotency.ts:49` and `:91-93`."
     date: 2026-12-15
     outcome: decided
+  added: an edit's expectedVersion is part of the hash
 Caller:
   origin: own
   specialist-review:
     specialist: security
-    decision: "Approved with conditions F1 to F6, as copied into
+    decision: "2026-12-26, roles, edits and who ran what: approved as written.
+      Earlier: Approved with conditions F1 to F6, as copied into
       spec/conventions/security-conditions.md. They cover the check of a
-      caller's values, the one form of an ID, empty lists, one tenant, undeclared
-      roles and a handler changing the caller.
-      security-non-string-role-fails-every-call: upheld. The token check leaves
-      out any entry that isn't a string. The runner's own check stays as strict
-      as it is."
-    why: "One owner for the shape is right. The risk is that a type disappears at
-      run time, so each side must also check values.
-      security-non-string-role-fails-every-call: the plan already decides that a
-      role name the service doesn't declare is dropped and never makes the token
-      invalid, and an entry that isn't a string can't be a declared role.
-      Converting one could grant a role the token never listed as one."
+      caller's values, the one form of an ID, empty lists, one tenant,
+      undeclared roles and a handler changing the caller.
+      security-non-string-role-fails-every-call: upheld. The token check
+      leaves out any entry that isn't a string. The runner's own check stays
+      as strict as it is."
+    why: "2026-12-26: The runner alone works out which roles count. Earlier: One
+      owner for the shape is right. The risk is that a type disappears at run
+      time, so each side must also check values.
+      security-non-string-role-fails-every-call: the plan already decides that
+      a role name the service doesn't declare is dropped and never makes the
+      token invalid, and an entry that isn't a string can't be a declared
+      role. Converting one could grant a role the token never listed as one."
     checked:
-      - "Not recorded in the copied conditions."
-    date: 2026-12-15
+      - spec/api.d.ts, against the approved contract
+    date: 2026-12-26
     outcome: decided
+  added: the token check passes every listed role on, whatever the scopes, and
+    the runner alone drops those that do not count
 BadInputError:
   origin: from-solution
   requirements:
@@ -116,34 +129,55 @@ newId:
     - framework-runtime:requirements.values.wire-forms
 ServiceDefinition:
   origin: own
-  added: a service no longer gives the runner the GraphQL documents its clients
-    send, so one that a schema change breaks isn't caught at the start
-  gets: One list fewer to write and keep in step for each service.
-  costs: "If a schema change removes a field a page still asks for, the service
-    starts anyway and logs nothing: that page just fails until someone reports
-    it. Neither the wishlist nor the membership service lists any documents
-    today."
+  added: "a role is marked for chat with @chat on its value in the Role enum; an
+    argument that is not a new value says so with @notNewValue; a record that
+    can be edited is in a table named as its entity in snake_case, with
+    columns id and version, and its types have a field version: Int!"
+  specialist-review:
+    specialist: security
+    decision: "2026-12-26, roles, edits and who ran what: approved, with
+      @notNewValue tied to the record the operation acts on."
+    why: "2026-12-26: A mark on another enum grants nothing, and no setting can
+      change a mark."
+    remaining-risk: "2026-12-26: An author can mark a real new value @notNewValue."
+    checked:
+      - spec/api.d.ts, against the approved contract
+    date: 2026-12-26
+    outcome: decided
+  title: An editable record has a fixed table name and columns
+  gets: The runner finds the record to check without the author writing anything
+    about tables. The wishlist and membership tables are already named this
+    way.
+  costs: "Each table that can be edited needs a version column and a trigger
+    that raises it: three in membership, none in the wishlist. A forgotten
+    trigger is not noticed yet, and outdated edits then go through. A table
+    named differently has to be renamed."
   alternative:
-    text: Keep the list, only as a check at the start.
-    gets: A request the new schema breaks stops the start, before anyone meets it.
-    costs: Each client's requests are kept in two places, and a service with an
-      out-of-date list doesn't start even if nobody sends that request any
-      more.
+    text: Each service lists its table and column names.
+    gets: A table can keep whatever name it has. It still needs the version column
+      and the trigger.
+    costs: One more list to write for each service, and a wrong name in it has the
+      runner check a different table from the one the handler changes.
 ServiceDescription:
   origin: own
   specialist-review:
     specialist: security
-    decision: "The scope names are approved with conditions P1 to P3, as copied
-      into spec/conventions/security-conditions.md: one order only, built by the
-      runner alone, from a name of lowercase letters, digits and hyphens. The
-      order itself is the plan's, in
+    decision: "2026-12-26, roles, edits and who ran what: the admin scope is
+      approved, and a challenge and a discovery document never name it.
+      Earlier: The scope names are approved with conditions P1 to P3, as
+      copied into spec/conventions/security-conditions.md: one order only,
+      built by the runner alone, from a name of lowercase letters, digits and
+      hyphens. The order itself is the plan's, in
       framework-runtime:requirements.auth.scope-by-effect."
-    why: "The access rule is sound: exact names, neither scope implying the
-      other, and no effect from roles."
+    why: "2026-12-26: Chat clients often ask for every scope a discovery document
+      lists, which would undo the limit on chat roles. Earlier: The access
+      rule is sound: exact names, neither scope implying the other, and no
+      effect from roles."
     checked:
-      - "Not recorded in the copied conditions."
-    date: 2026-12-15
+      - spec/api.d.ts, against the approved contract
+    date: 2026-12-26
     outcome: decided
+  added: roles say whether they count without the admin scope
 SpecItem:
   origin: own
 LabelPart:
@@ -184,8 +218,25 @@ EntityDescription:
     date: 2026-12-23
 TypeDescription:
   origin: own
+  added: an input field says which entity's ID it takes, only from its own
+    reference; a version field refers to nothing
 OperationDescription:
   origin: own
+  added: "how the record an operation acts on is worked out: from an ID the
+    schema ties to the entity, else from the one named id; an ID the schema
+    ties to nothing has no entity, and nothing is guessed"
+  specialist-review:
+    specialist: security
+    decision: "2026-12-26, roles, edits and who ran what: approved as written."
+    why: "2026-12-26: A wrong guess from the name id fails closed for an edit: the
+      record is not found and nothing is kept."
+    remaining-risk: "2026-12-26: For an operation that is not an edit, a
+      mislabelled id puts the wrong entity beside an ID in the record of who
+      ran what."
+    checked:
+      - spec/api.d.ts, against the approved contract
+    date: 2026-12-26
+    outcome: decided
 describeService:
   origin: own
   specialist-review:
@@ -216,18 +267,28 @@ describeService:
         under "Types from entity specs" and "Names".'
     date: 2026-12-15
     outcome: decided
+  added: unchanged but for the edits it now describes and refuses
 ServiceCheck:
   origin: own
-  added: document_refused is gone, with the documents a service could list; the
-    other checks are unchanged
+  added: a mutation that changes a property and takes several IDs of that kind
+    of record, in a list or as separate arguments, is refused; an argument
+    that is neither the record's ID nor a new value has to say so with
+    @notNewValue; an edited entity's spec can't have a property of its own
+    named version
   specialist-review:
     specialist: security
-    decision: "security-entity-without-spec-unchecked: upheld with a different
-      fix. The suggested check on `id: ID!` misses an author who forgets both
-      the `@spec` and the `id`, and a `@spec` whose path is mistyped. The
-      format already says which object types carry a path, so check that.
+    decision: "2026-12-26, roles, edits and who ran what: every argument of an
+      edit is the record's ID, a new value of one of its properties or marked
+      @notNewValue, and a mutation that both creates and changes a record by
+      its ID is always refused. Earlier:
+      security-entity-without-spec-unchecked: upheld with a different fix. The
+      suggested check on `id: ID!` misses an author who forgets both the
+      `@spec` and the `id`, and a `@spec` whose path is mistyped. The format
+      already says which object types carry a path, so check that.
       security-entity-field-without-property: upheld."
-    why: "security-entity-without-spec-unchecked: S1 says a service with sensitive
+    why: "2026-12-26: A reference to another entity, or an input object that hid
+      its fields, let an edit go unprotected. Earlier:
+      security-entity-without-spec-unchecked: S1 says a service with sensitive
       or secret properties refuses to start. If the type's entity is never
       named, its sensitivity is never looked up and the service starts. A slip
       by an author is exactly what S1 is there to catch. The same slip turns
@@ -241,13 +302,17 @@ ServiceCheck:
       path when the name differs or when they expose a definition or a
       calculated property. It also says the fields the framework adds, such as
       timestamps, aren't declared, so only `id` is exempt."
-    remaining-risk: "security-entity-without-spec-unchecked: A plain field written
-      straight into a payload, page or error type isn't tied to any entity, so
-      its sensitivity isn't checked. So is an entity wrongly labelled a value
-      type. security-entity-field-without-property: A property listed with no
-      sensitivity counts as `none`, because that is the format's default. No
-      check can tell that from a forgotten mark."
+    remaining-risk: "2026-12-26: Not caught: a mutation that declares no change
+      and ties no argument, a record found by something other than an ID, a
+      second record reached through the first, and a handler that returns an
+      old version. Earlier: security-entity-without-spec-unchecked: A plain
+      field written straight into a payload, page or error type isn't tied to
+      any entity, so its sensitivity isn't checked. So is an entity wrongly
+      labelled a value type. security-entity-field-without-property: A
+      property listed with no sensitivity counts as `none`, because that is
+      the format's default. No check can tell that from a forgotten mark."
     checked:
+      - spec/api.d.ts, against the approved contract
       - 'security-entity-without-spec-unchecked: Lines 404-408 and 464-473;
         S1; all three fixture schemas; `isEntityType` in
         `src/link-positions.ts:23-34`, which silently answers "not an entity"
@@ -262,14 +327,36 @@ ServiceCheck:
         rences/entity-spec-format.md), \"Defaults\" and \"properties\". The
         bundle holds no entity spec files, so I couldn't run the rule against
         the fixtures' own."
-    date: 2026-12-15
+    date: 2026-12-26
     outcome: decided
+  title: One action can't change a property on several records
+  gets: A change to a property always goes to one record the runner can check,
+    so a bulk edit can't quietly replace what somebody else just changed.
+  costs: '"Move these 20 items to another list" takes 20 calls, and if one
+    fails, the earlier ones stay moved. A service that declares it as one
+    action does not start. None does today. Marking 20 items obtained at once
+    stays possible.'
+  alternative:
+    text: Allow it when no new value is sent, such as "archive these 20 notes".
+      One that sends a value, such as the list to move to, stays refused.
+    gets: Some bulk changes can be one action that happens whole or not at all.
+    costs: Such an action never checks whether a record changed since it was read,
+      as status changes do not today. The runner also has to trust the author
+      to declare every value the action takes.
 ServiceDefinitionError:
   origin: own
+  added: unchanged but for the new checks
 StartupCheckError:
-  origin: own
-  added: the reasons about a second connection are gone; a query of the check
-    that fails counts as pool_failed
+  origin: specialist
+  specialist: security
+  decision: The start is refused when the login holds any right on the table of
+    who ran what but adding rows, however it got it, and when an edited
+    record's table or version cannot be read.
+  why: A handler can switch to a role its login belongs to, so rights through
+    such a role count too.
+  checked:
+    - spec/api.d.ts, against the approved contract
+  date: 2026-12-26
 FailureRecord:
   origin: specialist
   specialist: security
@@ -326,76 +413,92 @@ CommandRunnerOptions:
   date: 2026-12-26
 CommandRunner:
   origin: own
-  added: a query the handler didn't wait for runs in its call's transaction with
-    no time limit of the runner's; after the transaction ends the driver
-    refuses it, in place of the runner's own refusal and 5-second wait; an
-    unwaited query that fails makes an ok call internal; a late COMMIT,
-    ROLLBACK or savepoint rollback can escape the checks, and a late
-    tx.rollback() can't; handlers are to be linted for forgotten awaits and
-    not use COPY; introspection three lists deep is refused, which is what
-    graphql-js's own rule does; a call whose response would be over
-    RESPONSE_LIMITS is badInput and keeps nothing, a keyed repeat included
+  added: an edit is checked and its record locked before the handler runs; an
+    edit of a record that isn't found still runs its handler, and is internal
+    if that ends ok; the message of an outdated edit; the roles that count
+    come from countedRoles, empty for a malformed caller; a missing version
+    sent as a variable is refused after the scope and role checks, as every
+    other missing variable is
   specialist-review:
     specialist: security
-    decision: "2026-12-26: a response over RESPONSE_LIMITS is badInput and keeps
-      nothing. 2026-12-26: introspection stays open to any caller with a valid
-      token, and its cost is bounded by fixed limits on fields and nesting.
-      Aliases below the root are allowed and count toward the field limit, in
-      place of the rule of one response key per field. 2026-12-25: approved,
-      before the change to late tx.rollback() that Clara asked for on
-      2026-12-26. The driver's refusal is enough for tenant isolation, and no
-      refusal of the runner's own has to stay. The time between the handler
-      settling and the transaction ending is accepted as documented. Replaces
-      the addendum of 2026-12-22. security-key-table-arguments: upheld. The
-      table keeps a hash and never the arguments.
-      security-ended-transaction-missed-on-refusal: upheld, fix made more
-      precise, in the runner's contract alone. Whenever the handler ran and
-      the outcome would be a refusal, the runner first makes sure the
+    decision: "2026-12-26, roles, edits and who ran what: approved, with more than
+      one row for an ID made internal. The order of checks stays: scope,
+      roles, then variables, so a missing version sent as a variable is
+      refused after them. Earlier: 2026-12-26: a response over RESPONSE_LIMITS
+      is badInput and keeps nothing. 2026-12-26: introspection stays open to
+      any caller with a valid token, and its cost is bounded by fixed limits
+      on fields and nesting. Aliases below the root are allowed and count
+      toward the field limit, in place of the rule of one response key per
+      field. 2026-12-25: approved, before the change to late tx.rollback()
+      that Clara asked for on 2026-12-26. The driver's refusal is enough for
+      tenant isolation, and no refusal of the runner's own has to stay. The
+      time between the handler settling and the transaction ending is accepted
+      as documented. Replaces the addendum of 2026-12-22.
+      security-key-table-arguments: upheld. The table keeps a hash and never
+      the arguments. security-ended-transaction-missed-on-refusal: upheld, fix
+      made more precise, in the runner's contract alone. Whenever the handler
+      ran and the outcome would be a refusal, the runner first makes sure the
       transaction is still the one it opened. Addendum 2026-12-22, replaced on
       2026-12-25: the handler gets a tx the runner closes once the handler
       settles, whatever the outcome, after waiting for its queries and before
       the runner's and the guard's checks; a closed tx refuses a query when it
       would be sent."
-    why: "security-key-table-arguments: S2 accepts one lasting copy of personal
+    why: "2026-12-26: Checking scope and role first tells a caller without them
+      less, and no check depends on whether the record exists. Two rows with
+      one ID would let the check vouch for the wrong one. Earlier:
+      security-key-table-arguments: S2 accepts one lasting copy of personal
       values, in the result. Storing arguments would add a second one,
       including values the result never returns. Comparing needs only
       equality, so a hash is enough. Today's code already works this way.
       Hashing the key and the user along with the arguments costs nothing, and
       stops equal arguments from showing as equal hashes in different rows.
       Today's code hashes the arguments alone."
-    remaining-risk: "security-ended-transaction-missed-on-refusal: The check
-      changes the answer, not the past: what the handler committed stays. A
-      held cursor it committed stays on the connection, and later calls there
-      end as internal until the connection is replaced. Not run against
-      Postgres; the decision rests on the contracts and the sources."
+    remaining-risk: "2026-12-26: What a handler does outside its transaction is
+      not undone. Earlier: security-ended-transaction-missed-on-refusal: The
+      check changes the answer, not the past: what the handler committed
+      stays. A held cursor it committed stays on the connection, and later
+      calls there end as internal until the connection is replaced. Not run
+      against Postgres; the decision rests on the contracts and the sources."
     checked:
+      - spec/api.d.ts, against the approved contract
+      - src/runner.ts, src/caller.ts
       - "security-key-table-arguments: Lines 172-174 and 786-789; S2;
         `src/idempotency.ts:49` and `:91-93`."
-    date: 2026-12-15
+    date: 2026-12-26
     outcome: decided
 createCommandRunner:
   origin: own
-  added: the login must have both timeouts set, and the runner doesn't check
-    them; the wall check runs on the pool handlers use, with no second
-    connection
+  added: that the database counts a version up is not checked yet, so without it
+    an outdated edit goes through
   specialist-review:
     specialist: security
-    decision: "2026-12-25: the two timeouts are a must, not a should, because they
-      are the only limit left, and the text says what neither ends.
-      2026-12-26: with one database address there is no second connection to
-      compare, so the proof that two connections reach one database is
-      retired."
-    why: The check runs on the connections handlers use, so nothing is left to
-      compare.
+    decision: "2026-12-26, roles, edits and who ran what: approved without a check
+      that the database counts versions up, on conditions. It may be built
+      now, and a service with no edit may go online. One with an edit goes
+      online only after a code review has confirmed, table by table, a trigger
+      that raises the version on every change. The missing check comes with
+      the history library, and that change returns to security. Earlier:
+      2026-12-25: the two timeouts are a must, not a should, because they are
+      the only limit left, and the text says what neither ends. 2026-12-26:
+      with one database address there is no second connection to compare, so
+      the proof that two connections reach one database is retired."
+    why: "2026-12-26: The text says plainly what is not checked. Earlier: The
+      check runs on the connections handlers use, so nothing is left to
+      compare."
     checked:
-      - Not recorded in the copied conditions.
+      - spec/api.d.ts, against the approved contract
     date: 2026-12-26
     outcome: decided
+    remaining-risk: "2026-12-26: Until then a table that does not count lets an
+      outdated edit through."
 finding:depth-of-inline-fragment-unsaid:
   origin: specialist
   specialist: security
-  decision: "Upheld, with a different fix: an inline fragment's braces add a level and a named spread adds none, as today's code counts."
-  why: If inline fragments added none, nesting would be bounded only by the token count, and every later walk of the document would have to survive it.
+  decision: "Upheld, with a different fix: an inline fragment's braces add a
+    level and a named spread adds none, as today's code counts."
+  why: If inline fragments added none, nesting would be bounded only by the
+    token count, and every later walk of the document would have to survive
+    it.
   checked:
     - spec/api.d.ts, DOCUMENT_LIMITS
     - src/documents.ts
@@ -404,8 +507,10 @@ finding:depth-of-inline-fragment-unsaid:
 finding:direct-address-decided-for-host-and-setup:
   origin: specialist
   specialist: security
-  decision: Keep the direct address as a requirement, reworded to say what it is for and that whoever makes the pool sees to it.
-  why: The runner's promise that what is checked is what handlers use holds only for a direct address.
+  decision: Keep the direct address as a requirement, reworded to say what it is
+    for and that whoever makes the pool sees to it.
+  why: The runner's promise that what is checked is what handlers use holds only
+    for a direct address.
   checked:
     - spec/api.d.ts, CommandRunnerOptions
     - spec/contracts/pg-tenant-guard/api.d.ts
@@ -414,8 +519,10 @@ finding:direct-address-decided-for-host-and-setup:
 finding:response-limit-counts-no-numbers:
   origin: specialist
   specialist: security
-  decision: "Upheld: a number, true, false and null count the length of their JSON text."
-  why: Every value now counts each time it appears, which bounds the whole response to a small multiple of the limit.
+  decision: "Upheld: a number, true, false and null count the length of their
+    JSON text."
+  why: Every value now counts each time it appears, which bounds the whole
+    response to a small multiple of the limit.
   checked:
     - spec/api.d.ts, RESPONSE_LIMITS, by arithmetic and not by a run
   date: 2026-12-26
@@ -424,7 +531,8 @@ finding:response-limit-result-not-counted-reads-wrong:
   origin: specialist
   specialist: security
   decision: "Upheld: the limit stays on every call, and the text says so."
-  why: A generated document selects each field once, so refusing by its response bounds the other surfaces as well.
+  why: A generated document selects each field once, so refusing by its response
+    bounds the other surfaces as well.
   checked:
     - spec/api.d.ts, ExecuteResult
     - src/runner.ts
@@ -434,7 +542,8 @@ finding:full-introspection-may-never-fit-response-limit:
   origin: specialist
   specialist: security
   decision: "Upheld: no start check; the introspection paragraph names the limit."
-  why: A refused introspection is safe and visible, and a very large schema can still be read type by type.
+  why: A refused introspection is safe and visible, and a very large schema can
+    still be read type by type.
   checked:
     - spec/api.d.ts, execute
   date: 2026-12-26
@@ -442,9 +551,44 @@ finding:full-introspection-may-never-fit-response-limit:
 finding:response-limit-marker-names-refuse-before-run:
   origin: specialist
   specialist: security
-  decision: "Upheld: the marker stays partial and says what is refused only once the size is known."
-  why: The size of a response depends on the data, so it is not known before the handler runs.
+  decision: "Upheld: the marker stays partial and says what is refused only once
+    the size is known."
+  why: The size of a response depends on the data, so it is not known before the
+    handler runs.
   checked:
     - framework-runtime:requirements.graphql.one-operation-per-document
   date: 2026-12-26
   of: h3Voxl6BEw20ExIS
+OPERATION_RUN_TABLE_SQL:
+  origin: specialist
+  specialist: security
+  decision: The login may only add rows. Only values of the type ID are kept, as
+    UUIDs, and never a text, a version or a key. Links inside a returned
+    record, and IDs the schema ties to nothing, are left out. The time is when
+    the transaction began.
+  why: Nothing reads the table through the service, and with the right to read
+    it a handler's mistake could show who touched which record. An id field of
+    another type could have carried text in.
+  remaining-risk: A handler can add false rows in its own tenant, a caller can
+    have an ID recorded that names nothing, and rows are never removed. For
+    calls that overlap, the order of the times is not the order of the
+    changes. That a plain INSERT needs no SELECT under forced row-level
+    security is to be confirmed by the first database test.
+  checked:
+    - spec/api.d.ts, against the approved contract
+    - src/idempotency.ts, src/startup-check.ts
+  date: 2026-12-26
+finding:refers-to-an-entity-unclear:
+  origin: specialist
+  specialist: security
+  decision: Upheld. Only a reference to the entity itself picks the record an
+    operation acts on, or keeps a returned ID. A given ID that refers to a
+    link property is still kept, under the linked entity.
+  why: An ID that refers to a link property is that property's new value. Taken
+    for the record's own ID, it would have the version of the wrong record
+    checked.
+  remaining-risk: A returned ID that refers to a property is not recorded.
+  checked:
+    - spec/api.d.ts, actsOn, takesIdOf and OPERATION_RUN_TABLE_SQL
+  date: 2026-12-26
+  of: twdZXWKfXMp85g4z
