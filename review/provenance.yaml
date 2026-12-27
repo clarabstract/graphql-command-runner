@@ -156,8 +156,8 @@ ServiceDefinition:
     way.
   costs: "Each table that can be edited needs a version column and a trigger
     that raises it: three in membership, none in the wishlist. A forgotten
-    trigger is not noticed yet, and outdated edits then go through. Other
-    table names must change."
+    trigger isn't noticed yet, so outdated edits go through. Other table
+    names must change."
   alternative:
     text: Each service lists its table and column names.
     gets: A table can keep whatever name it has. It still needs the version column
@@ -494,14 +494,12 @@ CommandRunner:
     date: 2026-12-27
     outcome: decided
   title: One outdated record stops a whole bulk edit
-  gets: Moving 20 items to another list in one action either moves all 20 or
-    none, and never replaces a change somebody else just made. The handler stays one
-    plain UPDATE, because the runner has compared the versions before it runs.
-  costs: If somebody changed one of the 20 since the list was read, nothing is
-    changed, and the answer doesn't say which one it was. The person or chat
-    reads the list again and repeats the whole edit. That should be rare with
-    a few users (a guess). The caller also sends a version for each record,
-    and at most 1000 records at a time.
+  gets: Moving 20 items to another list in one action moves all 20 or none, and
+    never replaces somebody else's change. The handler needs only a plain
+    UPDATE.
+  costs: If one of the 20 changed since it was read, nothing moves, and the
+    refusal doesn't say which. The person or chat reads them again and
+    repeats, rarely with a few users (a guess). One edit takes at most 1000.
   alternative:
     text: Refuse the same way, but say which records had changed.
     gets: Only those have to be read again and checked before the edit is
