@@ -3,57 +3,57 @@
   "reviewer": "clara",
   "skill": "spec-component",
   "scope": "graphql-command-runner",
-  "rated": "2026-12-25",
+  "rated": "2026-12-26",
   "items": {
     "OUTCOME_CODES": {
       "factors": {
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Accepted before the replan; the tenant-refusal wording and the before-body MCP rule came after, with only the MCP narrowing decided by the specialist"
+          "why": "The text was in the approved contract; the only addition, an over-limit response as bad input, is the security specialist's"
         },
         "uncertainty": {
           "value": "low",
-          "why": "The plan already makes malformed tenant names bad input; the open overlap with notAllowed is wording the agent itself flagged"
-        },
-        "impact": {
-          "value": "medium",
-          "why": "A wire contract on five surfaces, but callers branch on type names and the code is coarse"
-        },
-        "leverage": {
-          "value": "high",
-          "why": "Whether a caller gets 400 or 403 for a tenant refusal is functionality, always the reviewer's"
-        }
-      },
-      "specialist": null,
-      "level": "maybe",
-      "route": "reviewer",
-      "step": 4
-    },
-    "DOCUMENT_LIMITS": {
-      "factors": {
-        "decided": {
-          "value": "no",
-          "origin": "own",
-          "why": "No decision recorded for the two numbers"
-        },
-        "uncertainty": {
-          "value": "low",
-          "why": "The security specialist measured cost against these limits and fixed it by another rule, leaving them as they are"
+          "why": "The addition repeats what the response limit says"
         },
         "impact": {
           "value": "low",
-          "why": "Two constants, easy to loosen later"
+          "why": "One more cause under a code that already exists, easy to change"
         },
         "leverage": {
           "value": "low",
-          "why": "No product or usability choice; only affects unusually large documents"
+          "why": "A specialist that decides alone covered the added part"
         }
       },
       "specialist": null,
       "level": "skip",
       "route": "reviewer",
       "step": 4
+    },
+    "DOCUMENT_LIMITS": {
+      "factors": {
+        "decided": {
+          "value": "yes",
+          "origin": "specialist",
+          "why": "The security specialist, which decides alone, fixed the three limits and how each is counted"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "The text matches the decision and the order in which the limits apply"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "Decides which documents are refused and which services start; raising a fixed number later is compatible"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "A specialist that decides alone covered the item"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 1
     },
     "IDEMPOTENCY_KEY_TABLE_SQL": {
       "factors": {
@@ -166,19 +166,19 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "The label follows the requirement; moving the pinned spec formats from v0.3 to v0.5 is the agent's"
+          "why": "The plan's requirements no longer mention registered documents; removing the option from the contract is the agent's"
         },
         "uncertainty": {
           "value": "low",
-          "why": "The pins move together to the version that defines the label"
+          "why": "The plan dropped registered documents from the requirements and from what the runner owns"
         },
         "impact": {
-          "value": "medium",
-          "why": "Every service author writes against the pinned formats"
+          "value": "low",
+          "why": "An optional property can be added back without breaking any service"
         },
         "leverage": {
           "value": "medium",
-          "why": "Which format version the framework follows is general architecture, already implied by the plan's label"
+          "why": "General architecture; the plan change already settles what the runner is asked to do"
         }
       },
       "specialist": null,
@@ -241,25 +241,25 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Refusing a missing or unreturned label is required; what counts as returned and the stricter spec checks are the agent's"
+          "why": "Accepted by the reviewer; since then one check is gone with registered documents, and the limits are said never to be raised"
         },
         "uncertainty": {
-          "value": "medium",
-          "why": "A linked part passes with only an ID and nothing checks the linked record can be read; open findings show other checks undecided"
+          "value": "low",
+          "why": "Both changes follow the removal and the security specialist's fixed limits"
         },
         "impact": {
-          "value": "medium",
-          "why": "Decides which services start; loosening is easy, tightening later breaks services"
+          "value": "low",
+          "why": "A check for an option that is gone; nothing else about which services start is new in the text"
         },
         "leverage": {
-          "value": "high",
-          "why": "What makes a label usable, and what else stops a service starting, is functionality for authors and admin users"
+          "value": "low",
+          "why": "Nothing new left to choose"
         }
       },
       "specialist": null,
-      "level": "review",
+      "level": "skip",
       "route": "reviewer",
-      "step": 3
+      "step": 4
     },
     "ServiceDefinitionError": {
       "factors": {
@@ -291,15 +291,15 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Accepted in answers.yaml (not yet a told entry in provenance) by the reviewer, and its text hasn't changed since"
+          "why": "Accepted before; reasons about a second connection are gone with it, and a failed check query counts as a pool failure"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Nothing added since the accept"
+          "why": "With one pool those reasons can't happen"
         },
         "impact": {
           "value": "low",
-          "why": "Reason names and a timeout are easy to change"
+          "why": "Reason names for startup diagnostics, easy to change"
         },
         "leverage": {
           "value": "low",
@@ -339,46 +339,46 @@
     "CommandRunnerOptions": {
       "factors": {
         "decided": {
-          "value": "partly",
-          "origin": "own",
-          "why": "Accepted in answers.yaml (not yet a told entry in provenance) before the replan; the handler additions since come from the plan's page-size line, G1, F6 and the ended-transaction decision"
+          "value": "yes",
+          "origin": "specialist",
+          "why": "The security specialist, which decides alone, settled the direct-address requirement and who sees to it"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Each addition traces to the plan or a specialist decision"
+          "why": "The text says why, that nothing enforces it and who must"
         },
         "impact": {
           "value": "high",
-          "why": "Every handler of every service is written against this"
+          "why": "Every handler of every service is written against this, and the startup check relies on the address"
         },
         "leverage": {
           "value": "low",
-          "why": "The page-size question that kept it open is now the plan's"
+          "why": "A specialist that decides alone covered the changed part"
         }
       },
       "specialist": null,
       "level": "skip",
       "route": "reviewer",
-      "step": 4
+      "step": 1
     },
     "CommandRunner": {
       "factors": {
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "The security specialist, which decides alone, approved dropping the runner's refusal and wait, and accepted the late-query window as documented"
+          "why": "The changed rules on introspection, aliases, root fields and large responses on every surface are the security specialist's decisions"
         },
         "uncertainty": {
           "value": "low",
-          "why": "The changed text states what a late or unwaited query can do, and the specialist accepted exactly that"
+          "why": "The text matches those decisions, introspection refused by the response limit included"
         },
         "impact": {
           "value": "medium",
-          "why": "Every handler relies on it; restoring a runner-side wait or refusal later is compatible but is runtime work"
+          "why": "Every surface and caller relies on what is refused; loosening later is compatible"
         },
         "leverage": {
           "value": "low",
-          "why": "A specialist that decides alone covered the changed part"
+          "why": "A specialist that decides alone covered the changed parts"
         }
       },
       "specialist": null,
@@ -391,15 +391,15 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "The security specialist, which decides alone, made both login timeouts a must and had the text say what neither ends"
+          "why": "The specialist retired the two-connection proof; the check now runs on the handlers' pool alone"
         },
         "uncertainty": {
           "value": "low",
-          "why": "The duty, that the runner does not check it, and what neither timeout ends are all stated"
+          "why": "With one pool there is no second connection to compare"
         },
         "impact": {
           "value": "medium",
-          "why": "A login without the timeouts leaves a stuck handler holding its connection; a startup check added later would stop such services"
+          "why": "The startup check guards the tenant wall and now relies on a direct address nothing checks"
         },
         "leverage": {
           "value": "low",
@@ -554,6 +554,31 @@
         "leverage": {
           "value": "medium",
           "why": "The split between runner and admin UI is architecture; what people are offered is settled by the requirement"
+        }
+      },
+      "specialist": null,
+      "level": "maybe",
+      "route": "reviewer",
+      "step": 3
+    },
+    "RESPONSE_LIMITS": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "specialist",
+          "why": "Security fixed the number, the counting and every surface; that the response as text is at most several times the limit is beyond its decision"
+        },
+        "uncertainty": {
+          "value": "medium",
+          "why": "Empty strings count nothing but still take up text, so a list of them under many aliases isn't held to that multiple"
+        },
+        "impact": {
+          "value": "low",
+          "why": "Needs very long stored lists of empty strings; the sentence or the count is easy to change"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "A specialist that decides alone covered the item"
         }
       },
       "specialist": null,

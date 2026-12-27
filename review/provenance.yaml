@@ -22,7 +22,51 @@ OUTCOME_CODES:
     date: 2026-12-15
     outcome: decided
 DOCUMENT_LIMITS:
-  origin: own
+  origin: specialist
+  specialist: security
+  decision: A document may select at most 500 fields; the token and depth limits
+    stay at 10,000 and 16. An inline fragment's braces add a level and a named
+    spread adds none. Each fragment is measured once, and every count ends on
+    a fragment that leads back to itself.
+  why: The full introspection query has 230 fields, so 500 leaves it room, and
+    the largest generated result has 44. Counting every written pair of braces
+    keeps every later walk of the document at 16 levels.
+  remaining-risk: A client that wraps its selections in several inline fragments
+    reaches 16 levels sooner, and is refused.
+  checked:
+    - spec/api.d.ts, DOCUMENT_LIMITS
+    - graphql-js 16.15.0, run on the full introspection query and on documents
+      at the limit
+  date: 2026-12-26
+RESPONSE_LIMITS:
+  origin: specialist
+  specialist: security
+  decision: A fixed limit of 4,000,000 characters on the GraphQL response,
+    refused as badInput on every surface. Every key and value counts each time
+    it appears, a number, true, false or null by its JSON text, and no value
+    counts less than 1. Any number up to about 16,000,000 is as good for
+    security.
+  why: Aliases below the root are allowed, so a document can repeat one long
+    text hundreds of times, and no limit on fields that still lets
+    introspection through can bound the size of the answer.
+  remaining-risk: A mutation can be refused after its handler ran, and is rolled
+    back. Several large responses at once are for the host to limit. The
+    introspection of a very large schema can only be read in parts.
+  checked:
+    - spec/api.d.ts, DOCUMENT_LIMITS and execute
+    - graphql-js 16.15.0, run on a page of long texts under many aliases
+  date: 2026-12-26
+  gets: One signed-in person can't knock a service over by asking for the same
+    long text hundreds of times in one request. A page of 100 records with 5
+    KB of text each could otherwise come back as about 250 MB.
+  costs: Any answer over 4 million characters is refused, even an honest one,
+    and if it was a change, the change is undone. A page of 100 records would
+    need about 40,000 characters in each to reach that.
+  alternative:
+    text: Allow 16 million characters.
+    gets: Honest pages can be four times as large.
+    costs: Each such request can take up about four times the memory, so fewer at
+      once can bring a small service down.
 IDEMPOTENCY_KEY_TABLE_SQL:
   origin: own
   specialist-review:
@@ -72,6 +116,19 @@ newId:
     - framework-runtime:requirements.values.wire-forms
 ServiceDefinition:
   origin: own
+  added: a service no longer gives the runner the GraphQL documents its clients
+    send, so one that a schema change breaks isn't caught at the start
+  gets: One list fewer to write and keep in step for each service.
+  costs: "If a schema change removes a field a page still asks for, the service
+    starts anyway and logs nothing: that page just fails until someone reports
+    it. Neither the wishlist nor the membership service lists any documents
+    today."
+  alternative:
+    text: Keep the list, only as a check at the start.
+    gets: A request the new schema breaks stops the start, before anyone meets it.
+    costs: Each client's requests are kept in two places, and a service with an
+      out-of-date list doesn't start even if nobody sends that request any
+      more.
 ServiceDescription:
   origin: own
   specialist-review:
@@ -161,6 +218,8 @@ describeService:
     outcome: decided
 ServiceCheck:
   origin: own
+  added: document_refused is gone, with the documents a service could list; the
+    other checks are unchanged
   specialist-review:
     specialist: security
     decision: "security-entity-without-spec-unchecked: upheld with a different
@@ -209,52 +268,8 @@ ServiceDefinitionError:
   origin: own
 StartupCheckError:
   origin: own
-  specialist-review:
-    specialist: security
-    decision: "security-r2-proof-wording: upheld, with the suggested fix extended.
-      The design meets R2. The wording doesn't yet rule out a false proof.
-      security-wall-check-undefined: upheld. Giving the option at all must
-      count, even when its value is undefined."
-    why: "security-r2-proof-wording: \"Must fail to take it\" also describes a
-      permission error, a dropped connection or a timeout. None of those says
-      anything about the database. Only `false` does. If the wall check and
-      the lock ran on different connections, the proof would be about a
-      connection nobody checked. With no connection named, R2 has nothing to
-      compare: R2 is about two connections. The plan allows this case in the
-      component's `owns`. It isn't a gap in this contract.
-      security-wall-check-undefined: The plan says to refuse a named
-      connection that is undefined, without trying the pool instead. A host
-      that passes `wallCheck: settings.wallCheck` has tried to name one.
-      Falling back silently would run the check through the pooler, which is
-      what naming a connection is meant to avoid."
-    remaining-risk: "security-r2-proof-wording: A pooler that spreads one address
-      over several databases can show the proof one and the handlers another.
-      D3 rules it out in the setup. security-wall-check-undefined: A host that
-      leaves the property out altogether still gets the pool, because the plan
-      makes that the default. Passing the direct connection is the host's
-      duty."
-    checked:
-      - "security-r2-proof-wording: This settles what the 2026-12-10 review
-        listed as not verified, from the documentation; its test on two Neon
-        branches is still worth having. -
-        [pg_locks](https://www.postgresql.org/docs/18/view-pg-locks.html):
-        advisory locks are local to each database. - [Hot
-        standby](https://www.postgresql.org/docs/18/hot-standby.html): they
-        relate only to the server they are taken on, and work during recovery,
-        so a replica is told apart. - [Advisory lock
-        functions](https://www.postgresql.org/docs/18/functions-admin.html):
-        `pg_try_advisory_xact_lock` returns true or false without waiting. -
-        `assertTenantWall` takes an `Sql` and opens its own transaction
-        (`spec/contracts/pg-tenant-guard/api.d.ts:324-331`), so the lock needs
-        a second transaction on the same connection. postgres.js 4.1.1 allows
-        that with `max: 1`, and its `onclose` option shows a connection that
-        closed
-        ([source](https://github.com/porsager/postgres/blob/v4.1.1/src/index.\
-        js))."
-      - "security-wall-check-undefined: Lines 532-533 and 620-630;
-        `solution-spec.yaml:39-42` in the plan slice."
-    date: 2026-12-15
-    outcome: decided
+  added: the reasons about a second connection are gone; a query of the check
+    that fails counts as pool_failed
 FailureRecord:
   origin: specialist
   specialist: security
@@ -292,65 +307,56 @@ FailureRecord:
       carried over."
   date: 2026-12-15
 CommandRunnerOptions:
-  origin: own
-  specialist-review:
-    specialist: security
-    decision: "security-wall-check-undefined: upheld. Giving the option at all
-      must count, even when its value is undefined.
-      security-log-failure-rejection: upheld."
-    why: "security-wall-check-undefined: The plan says to refuse a named
-      connection that is undefined, without trying the pool instead. A host
-      that passes `wallCheck: settings.wallCheck` has tried to name one.
-      Falling back silently would run the check through the pooler, which is
-      what naming a connection is meant to avoid."
-    remaining-risk: "security-wall-check-undefined: A host that leaves the
-      property out altogether still gets the pool, because the plan makes that
-      the default. Passing the direct connection is the host's duty."
-    checked:
-      - "security-wall-check-undefined: Lines 532-533 and 620-630;
-        `solution-spec.yaml:39-42` in the plan slice."
-      - "security-log-failure-rejection: Node's
-        [`--unhandled-rejections`](https://nodejs.org/api/cli.html#--unhandle\
-        d-rejectionsmode) default is `throw`: an unhandled rejection becomes
-        an uncaught exception."
-    date: 2026-12-15
-    outcome: decided
+  origin: specialist
+  specialist: security
+  decision: The one database address must go straight to the database and not
+    through a pooler, and whoever makes the pool sees to it, since the runner
+    can't tell. A promise from logFailure that rejects is ignored.
+  why: The startup check vouches only for the connection it ran on, and only a
+    direct address gives every connection of the pool the same login and
+    database. An unhandled rejection would end the process.
+  remaining-risk: "Nothing enforces it: a pooled address isn't refused."
+  checked:
+    - spec/api.d.ts, CommandRunnerOptions
+    - spec/contracts/pg-tenant-guard/api.d.ts, assertTenantWall
+    - "security-log-failure-rejection: Node's
+      [`--unhandled-rejections`](https://nodejs.org/api/cli.html#--unhandled-\
+      rejectionsmode) default is `throw`: an unhandled rejection becomes an
+      uncaught exception."
+  date: 2026-12-26
 CommandRunner:
   origin: own
-  added: >-
-    a query the handler didn't wait for runs in its call's transaction with no time limit of the runner's; after the transaction ends the driver refuses it, in place of the runner's own refusal and 5-second wait; an unwaited query that fails makes an ok call internal; a late COMMIT, ROLLBACK or savepoint rollback can escape the checks, and a late tx.rollback() can't; handlers are to be linted for forgotten awaits and not use COPY
+  added: a query the handler didn't wait for runs in its call's transaction with
+    no time limit of the runner's; after the transaction ends the driver
+    refuses it, in place of the runner's own refusal and 5-second wait; an
+    unwaited query that fails makes an ok call internal; a late COMMIT,
+    ROLLBACK or savepoint rollback can escape the checks, and a late
+    tx.rollback() can't; handlers are to be linted for forgotten awaits and
+    not use COPY; introspection three lists deep is refused, which is what
+    graphql-js's own rule does; a call whose response would be over
+    RESPONSE_LIMITS is badInput and keeps nothing, a keyed repeat included
   specialist-review:
     specialist: security
-    decision: "2026-12-25: approved, before the change to late tx.rollback() that Clara asked for on 2026-12-26. The driver's refusal is enough for tenant isolation, and no refusal of the runner's own has to stay. The time between the handler settling and the transaction ending is accepted as documented. Replaces the addendum of 2026-12-22. security-introspection-any-caller: upheld with a different fix.
-      Introspection stays open to any caller the token check accepts, with no
-      scope or role. Its cost must be bounded. security-alias-amplification:
-      upheld. Change 1 under security-introspection-any-caller fixes both.
-      Nothing more is needed here; it is recorded so the rule isn't narrowed
-      to introspection. security-key-table-arguments: upheld. The table keeps
-      a hash and never the arguments.
+    decision: "2026-12-26: a response over RESPONSE_LIMITS is badInput and keeps
+      nothing. 2026-12-26: introspection stays open to any caller with a valid
+      token, and its cost is bounded by fixed limits on fields and nesting.
+      Aliases below the root are allowed and count toward the field limit, in
+      place of the rule of one response key per field. 2026-12-25: approved,
+      before the change to late tx.rollback() that Clara asked for on
+      2026-12-26. The driver's refusal is enough for tenant isolation, and no
+      refusal of the runner's own has to stay. The time between the handler
+      settling and the transaction ending is accepted as documented. Replaces
+      the addendum of 2026-12-22. security-key-table-arguments: upheld. The
+      table keeps a hash and never the arguments.
       security-ended-transaction-missed-on-refusal: upheld, fix made more
-      precise, in the runner's contract alone. Whenever the handler ran and the
-      outcome would be a refusal, the runner first makes sure the transaction is
-      still the one it opened. Addendum 2026-12-22, replaced on 2026-12-25: the handler gets
-      a tx the runner closes once the handler settles, whatever the outcome,
-      after waiting for its queries and before the runner's and the guard's
-      checks; a closed tx refuses a query when it would be sent."
-    why: "security-introspection-any-caller: Who sees it. A caller here already
-      holds a token for this service's API. Condition A1 gives such tokens
-      only to the owner's apps. Condition H4 puts the OpenAPI document, which
-      shows much the same, behind a token and nothing more. A scope on
-      introspection alone would hide nothing. Cost. The reviewer is right, and
-      the figure is too low. A 22 KB document of 9,163 tokens passes every
-      limit in the draft and returns 28 to 33 MB, blocking the process for 1.1
-      to 1.3 seconds. That is on the two small fixture schemas, and it grows
-      with the schema. The service is one process on a free plan, so a few
-      such requests stop it for every tenant. Why this rule. The cost comes
-      from repeating one list under many aliases. Below the operation the
-      draft already refuses fields with arguments, so a second alias of the
-      same field can only return the same value again. The rule takes nothing
-      useful away. It needs one pass over the document. Standard tools. The
-      introspection query graphql-js generates has no aliases, so it passes.
-      security-key-table-arguments: S2 accepts one lasting copy of personal
+      precise, in the runner's contract alone. Whenever the handler ran and
+      the outcome would be a refusal, the runner first makes sure the
+      transaction is still the one it opened. Addendum 2026-12-22, replaced on
+      2026-12-25: the handler gets a tx the runner closes once the handler
+      settles, whatever the outcome, after waiting for its queries and before
+      the runner's and the guard's checks; a closed tx refuses a query when it
+      would be sent."
+    why: "security-key-table-arguments: S2 accepts one lasting copy of personal
       values, in the result. Storing arguments would add a second one,
       including values the result never returns. Comparing needs only
       equality, so a hash is enough. Today's code already works this way.
@@ -358,72 +364,87 @@ CommandRunner:
       stops equal arguments from showing as equal hashes in different rows.
       Today's code hashes the arguments alone."
     remaining-risk: "security-ended-transaction-missed-on-refusal: The check
-      changes the answer, not the past: what the handler committed stays. A held
-      cursor it committed stays on the connection, and later calls there end as
-      internal until the connection is replaced. Not run against Postgres; the
-      decision rests on the contracts and the sources.
-      security-introspection-any-caller: Without aliases, nesting
-      still multiplies the output a little: the worst document I wrote gave
-      0.15 MB against 0.04 MB for the standard query. That factor can grow on
-      a much larger schema."
+      changes the answer, not the past: what the handler committed stays. A
+      held cursor it committed stays on the connection, and later calls there
+      end as internal until the connection is replaced. Not run against
+      Postgres; the decision rests on the contracts and the sources."
     checked:
-      - "security-introspection-any-caller: graphql-js 16.15.0, the pinned
-        version, run in memory against the media-wishlist and room-booking
-        fixtures: | Document | Tokens | Response | Execution | | Standard
-        introspection | 181 | 0.04 MB | 2 to 9 ms | | `types` under 400
-        aliases | 2,863 | 8.7 to 10.1 MB | about 0.4 s | | `types` under 1,300
-        aliases | 9,163 | 28.2 to 32.8 MB | 1.1 to 1.3 s | | Worst nesting I
-        wrote, no aliases | 155 | 0.14 to 0.15 MB | 4 ms | Its depth rule
-        ([source](https://github.com/graphql/graphql-js/blob/v16.15.0/src/val\
-        idation/rules/MaxIntrospectionDepthRule.ts)) counts nested lists, not
-        aliases. The [standard query's
-        source](https://github.com/graphql/graphql-js/blob/v16.15.0/src/utili\
-        ties/getIntrospectionQuery.ts) has no alias."
-      - 'security-alias-amplification: Same run, with a list of 100 ordinary
-        items: 0.01 MB as normally selected. One field under 3,000 aliases
-        gave 10.1 MB in 0.19 s. The list under 900 aliases gave 9.0 MB in 0.26
-        s. I also tried repeating fields without aliases to slow validation
-        down: graphql-js stops that itself ("Validation aborted.") within 0.11
-        s, so no rule is needed for it.'
       - "security-key-table-arguments: Lines 172-174 and 786-789; S2;
         `src/idempotency.ts:49` and `:91-93`."
     date: 2026-12-15
     outcome: decided
 createCommandRunner:
   origin: own
-  added: >-
-    the login must have both timeouts set, and the runner doesn't check them
+  added: the login must have both timeouts set, and the runner doesn't check
+    them; the wall check runs on the pool handlers use, with no second
+    connection
   specialist-review:
     specialist: security
-    decision: "2026-12-25: the two timeouts are a must, not a should, because they are the only limit left, and the text says what neither ends. security-r2-proof-wording: upheld, with the suggested fix extended.
-      The design meets R2. The wording doesn't yet rule out a false proof."
-    why: "security-r2-proof-wording: \"Must fail to take it\" also describes a
-      permission error, a dropped connection or a timeout. None of those says
-      anything about the database. Only `false` does. If the wall check and
-      the lock ran on different connections, the proof would be about a
-      connection nobody checked. With no connection named, R2 has nothing to
-      compare: R2 is about two connections. The plan allows this case in the
-      component's `owns`. It isn't a gap in this contract."
-    remaining-risk: "security-r2-proof-wording: A pooler that spreads one address
-      over several databases can show the proof one and the handlers another.
-      D3 rules it out in the setup."
+    decision: "2026-12-25: the two timeouts are a must, not a should, because they
+      are the only limit left, and the text says what neither ends.
+      2026-12-26: with one database address there is no second connection to
+      compare, so the proof that two connections reach one database is
+      retired."
+    why: The check runs on the connections handlers use, so nothing is left to
+      compare.
     checked:
-      - "security-r2-proof-wording: This settles what the 2026-12-10 review
-        listed as not verified, from the documentation; its test on two Neon
-        branches is still worth having. -
-        [pg_locks](https://www.postgresql.org/docs/18/view-pg-locks.html):
-        advisory locks are local to each database. - [Hot
-        standby](https://www.postgresql.org/docs/18/hot-standby.html): they
-        relate only to the server they are taken on, and work during recovery,
-        so a replica is told apart. - [Advisory lock
-        functions](https://www.postgresql.org/docs/18/functions-admin.html):
-        `pg_try_advisory_xact_lock` returns true or false without waiting. -
-        `assertTenantWall` takes an `Sql` and opens its own transaction
-        (`spec/contracts/pg-tenant-guard/api.d.ts:324-331`), so the lock needs
-        a second transaction on the same connection. postgres.js 4.1.1 allows
-        that with `max: 1`, and its `onclose` option shows a connection that
-        closed
-        ([source](https://github.com/porsager/postgres/blob/v4.1.1/src/index.\
-        js))."
-    date: 2026-12-15
+      - Not recorded in the copied conditions.
+    date: 2026-12-26
     outcome: decided
+finding:depth-of-inline-fragment-unsaid:
+  origin: specialist
+  specialist: security
+  decision: "Upheld, with a different fix: an inline fragment's braces add a level and a named spread adds none, as today's code counts."
+  why: If inline fragments added none, nesting would be bounded only by the token count, and every later walk of the document would have to survive it.
+  checked:
+    - spec/api.d.ts, DOCUMENT_LIMITS
+    - src/documents.ts
+  date: 2026-12-26
+  of: z8u9QJFtg_o6r8pw
+finding:direct-address-decided-for-host-and-setup:
+  origin: specialist
+  specialist: security
+  decision: Keep the direct address as a requirement, reworded to say what it is for and that whoever makes the pool sees to it.
+  why: The runner's promise that what is checked is what handlers use holds only for a direct address.
+  checked:
+    - spec/api.d.ts, CommandRunnerOptions
+    - spec/contracts/pg-tenant-guard/api.d.ts
+  date: 2026-12-26
+  of: BPK_RkwW9lI_4I_m
+finding:response-limit-counts-no-numbers:
+  origin: specialist
+  specialist: security
+  decision: "Upheld: a number, true, false and null count the length of their JSON text."
+  why: Every value now counts each time it appears, which bounds the whole response to a small multiple of the limit.
+  checked:
+    - spec/api.d.ts, RESPONSE_LIMITS, by arithmetic and not by a run
+  date: 2026-12-26
+  of: yc3vIZxyZVnoDtOg
+finding:response-limit-result-not-counted-reads-wrong:
+  origin: specialist
+  specialist: security
+  decision: "Upheld: the limit stays on every call, and the text says so."
+  why: A generated document selects each field once, so refusing by its response bounds the other surfaces as well.
+  checked:
+    - spec/api.d.ts, ExecuteResult
+    - src/runner.ts
+  date: 2026-12-26
+  of: 0VLcTUrWvIiznpSM
+finding:full-introspection-may-never-fit-response-limit:
+  origin: specialist
+  specialist: security
+  decision: "Upheld: no start check; the introspection paragraph names the limit."
+  why: A refused introspection is safe and visible, and a very large schema can still be read type by type.
+  checked:
+    - spec/api.d.ts, execute
+  date: 2026-12-26
+  of: VV-Lp2nvoiwlVJ9m
+finding:response-limit-marker-names-refuse-before-run:
+  origin: specialist
+  specialist: security
+  decision: "Upheld: the marker stays partial and says what is refused only once the size is known."
+  why: The size of a response depends on the data, so it is not known before the handler runs.
+  checked:
+    - framework-runtime:requirements.graphql.one-operation-per-document
+  date: 2026-12-26
+  of: h3Voxl6BEw20ExIS
