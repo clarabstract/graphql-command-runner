@@ -36,10 +36,10 @@ describe('what describeService gives', () => {
     assert.equal(notes.name, 'notes');
     assert.match(notes.description ?? '', /^A test service that keeps notes in a household\./);
     assert.deepEqual(notes.roles, [
-      { name: 'MEMBER', description: null },
-      { name: 'ADMIN', description: null },
+      { name: 'MEMBER', description: null, chat: true },
+      { name: 'ADMIN', description: null, chat: false },
     ]);
-    assert.deepEqual(notes.scopes, { read: 'notes:read', write: 'notes:write' });
+    assert.deepEqual(notes.scopes, { read: 'notes:read', write: 'notes:write', admin: 'notes:admin' });
   });
 
   it('has no description when the schema definition has none, and none when there is no schema definition', () => {
@@ -50,8 +50,8 @@ describe('what describeService gives', () => {
   it('gives the values of the Role enum in order, with their descriptions', () => {
     const rooms = describeService(fixtureDefinition('room-booking'));
     assert.deepEqual(rooms.roles, [
-      { name: 'STAFF', description: 'Any member of staff.' },
-      { name: 'FACILITIES', description: 'Facilities staff, who manage the rooms.' },
+      { name: 'STAFF', description: 'Any member of staff.', chat: false },
+      { name: 'FACILITIES', description: 'Facilities staff, who manage the rooms.', chat: false },
     ]);
     assert.equal(rooms.name, 'room-booking');
     assert.match(rooms.description ?? '', /^Keeps bookings of the office's meeting rooms\./);
@@ -111,7 +111,10 @@ describe('what describeService gives', () => {
       performs: [],
       changes: [],
       removes: [],
-      arguments: ['body', 'colour', 'idempotencyKey'].map((name) => ({ name, refersTo: null })),
+      actsOn: null,
+      actsOnSeveral: null,
+      versionArgument: null,
+      arguments: ['body', 'colour', 'idempotencyKey'].map((name) => ({ name, refersTo: null, takesIdOf: null })),
     });
     const pick = ({ roles, scope, effect, idempotent, kind }: ReturnType<typeof operation>) => ({ kind, roles, scope, effect, idempotent });
     assert.deepEqual(pick(operation(notes, 'removeNote')), { kind: 'mutation', roles: ['MEMBER', 'ADMIN'], scope: 'notes:write', effect: 'DESTRUCTIVE', idempotent: false });
@@ -126,9 +129,9 @@ describe('what describeService gives', () => {
     assert.deepEqual(description.operations[0]!.roles, ['ADMIN', 'MEMBER']);
   });
 
-  it('builds the scopes from the name, one for reading and one for writing', () => {
+  it('builds the scopes from the name, one for reading, one for writing and one for admin roles', () => {
     const description = describeService({ ...definitionOf(`type Query { q: Int ${R} } type Mutation { m: Int ${W} }`), name: 'media-wishlist' });
-    assert.deepEqual(description.scopes, { read: 'media-wishlist:read', write: 'media-wishlist:write' });
+    assert.deepEqual(description.scopes, { read: 'media-wishlist:read', write: 'media-wishlist:write', admin: 'media-wishlist:admin' });
     assert.deepEqual(description.operations.map((op) => op.scope), ['media-wishlist:read', 'media-wishlist:write']);
   });
 
@@ -485,15 +488,13 @@ describe('what happens to a service that is running', () => {
   const schema = `type Query { ping: Int ${R} } type Mutation { add(n: Int!): Int ${W} }`;
 
   it('does not change when the definition object is changed afterwards', async () => {
-    const definition = { ...definitionOf(schema), name: 'svc', documents: { first: '{ ping }' } } as unknown as { name: string; schema: string; entitySpecs: string[]; documents: Record<string, string> };
+    const definition = { ...definitionOf(schema), name: 'svc' } as unknown as { name: string; schema: string; entitySpecs: string[] };
     const { sql } = fakeSql();
     const runner = await createCommandRunner({ ...definition, sql, handlers: { ping: () => 1, add: ({ args }) => args['n'] } });
     const before = JSON.stringify([runner.service.name, runner.service.scopes, runner.service.operations]);
     definition.name = 'other';
     definition.schema = 'type Query { other: Int }';
     definition.entitySpecs.push('entity: late');
-    definition.documents['second'] = 'broken';
-    delete (definition.documents as Record<string, string>)['first'];
     assert.equal(JSON.stringify([runner.service.name, runner.service.scopes, runner.service.operations]), before);
     const caller = { userId: newWireId(), tenantId: newWireId(), roles: ['MEMBER'], scopes: ['svc:read', 'svc:write'] };
     const ping = await runner.execute({ document: '{ ping }', caller });

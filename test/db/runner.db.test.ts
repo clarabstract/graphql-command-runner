@@ -125,10 +125,10 @@ describe('the runner against Postgres', () => {
     assert.equal(lastRecord().errors[0]!.code, '25006');
   });
 
-  it("lets the database read the caller's tenant, user and declared roles inside the transaction", async () => {
+  it("lets the database read the caller's tenant, user and counted roles inside the transaction", async () => {
     const caller = { ...alice, roles: ['ADMIN', 'made,up', 'MEMBER', 'ADMIN'] };
     const answer = await runner.execute({ document: '{ transactionSettings { roles } }', caller });
-    assert.deepEqual(resultOf(answer), { tenantId: decodeId(alice.tenantId), userId: decodeId(alice.userId), roles: 'ADMIN,MEMBER', readOnly: true });
+    assert.deepEqual(resultOf(answer), { tenantId: decodeId(alice.tenantId), userId: decodeId(alice.userId), roles: 'MEMBER,ADMIN', readOnly: true });
   });
 
   it('leaves nothing of the caller on the connection once the transaction ends', async () => {
@@ -371,9 +371,16 @@ describe('the runner against Postgres', () => {
     });
 
     it('is refused once the transaction has ended, while another tenant has the connection', async () => {
-      await notes.db.migrate(`CREATE TABLE unlogged_note (body text); GRANT SELECT, INSERT ON unlogged_note TO ${ROLES.service};`);
+      // A tenant table: the runners later tests start would be refused with a table outside the wall.
+      await notes.db.migrate(`
+        CREATE TABLE unlogged_note (tenant_id uuid NOT NULL DEFAULT current_setting('app.tenant_id')::uuid, id uuid DEFAULT gen_random_uuid(), body text, PRIMARY KEY (tenant_id, id));
+        ALTER TABLE unlogged_note ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE unlogged_note FORCE ROW LEVEL SECURITY;
+        CREATE POLICY tenant_wall ON unlogged_note AS RESTRICTIVE USING (tenant_id = current_setting('app.tenant_id')::uuid);
+        CREATE POLICY anyone_inside ON unlogged_note USING (true);
+        GRANT SELECT, INSERT ON unlogged_note TO ${ROLES.service};`);
       const file = new URL('../../.tmp/late-query.sql', import.meta.url);
-      await writeFile(file, "insert into unlogged_note values ('file')");
+      await writeFile(file, "insert into unlogged_note (body) values ('file')");
       let left: any;
       let made: any[] = [];
       let inner: any;
@@ -384,7 +391,7 @@ describe('the runner against Postgres', () => {
           if (left === undefined) {
             left = tx;
             await tx.savepoint(async (sp: any) => void (inner = sp));
-            made = [tx`insert into unlogged_note values ('made')`, tx.unsafe('COMMIT'), tx`select 1 as n`.cursor(1)];
+            made = [tx`insert into unlogged_note (body) values ('made')`, tx.unsafe('COMMIT'), tx`select 1 as n`.cursor(1)];
             return;
           }
           const tries: Record<string, () => unknown> = {
@@ -393,17 +400,17 @@ describe('the runner against Postgres', () => {
             'cursor made earlier': async () => {
               for await (const rows of made[2]) assert.ok(rows);
             },
-            tagged: () => left`insert into unlogged_note values ('tagged')`,
+            tagged: () => left`insert into unlogged_note (body) values ('tagged')`,
             unsafe: () => left.unsafe('COMMIT'),
-            savepoint: () => left.savepoint((sp: any) => sp`insert into unlogged_note values ('savepoint')`),
-            'in an old savepoint': () => inner`insert into unlogged_note values ('inner')`,
-            begin: () => left.begin((sp: any) => sp`insert into unlogged_note values ('begin')`),
+            savepoint: () => left.savepoint((sp: any) => sp`insert into unlogged_note (body) values ('savepoint')`),
+            'in an old savepoint': () => inner`insert into unlogged_note (body) values ('inner')`,
+            begin: () => left.begin((sp: any) => sp`insert into unlogged_note (body) values ('begin')`),
             notify: () => left.notify('late', 'x'),
             file: () => left.file(file),
-            batch: () => left.batch([left`insert into unlogged_note values ('batch')`]),
-            forEach: () => left`insert into unlogged_note values ('each') returning body`.forEach(() => {}),
+            batch: () => left.batch([left`insert into unlogged_note (body) values ('batch')`]),
+            forEach: () => left`insert into unlogged_note (body) values ('each') returning body`.forEach(() => {}),
             describe: () => left`select 1`.describe(),
-            copy: () => left`copy unlogged_note from stdin`.writable(),
+            copy: () => left`copy unlogged_note (body) from stdin`.writable(),
             rollback: () => left.rollback(),
           };
           for (const [name, send] of Object.entries(tries)) answers[name] = await (async () => send())().then(() => 'sent', codeOf);
@@ -656,10 +663,9 @@ describe('the runner refuses to start against a database with a gap in the tenan
   });
   after(() => notes.db.drop());
 
-  it("with pg-tenant-guard's own error, for the pool and for a named connection", async () => {
+  it("with pg-tenant-guard's own error", async () => {
     const gap = (error: unknown) => error instanceof TenantWallError && error.gaps.some((g) => g.check === 'rls_not_forced');
     await assert.rejects(notes.start(), gap);
-    await assert.rejects(notes.start({}, { wallCheck: { connectionUrl: notes.db.url(ROLES.service) } }), gap);
   });
 
   it('when the login is a superuser', async () => {

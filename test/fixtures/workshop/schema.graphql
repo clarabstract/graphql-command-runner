@@ -1,0 +1,108 @@
+"""
+A test service that keeps a workshop's tools. It exists to exercise
+edits, shared records and the record of who ran what.
+"""
+schema {
+  query: Query
+  mutation: Mutation
+}
+
+enum Role {
+  MEMBER @chat
+  EDITOR
+}
+
+type Tool @spec(path: "entities.tool") {
+  id: ID!
+  version: Int!
+  name: String!
+  uses: Int!
+  shelf: Shelf
+}
+
+type Shelf @spec(path: "entities.shelf") {
+  id: ID!
+  name: String!
+}
+
+type TradeName @spec(path: "entities.trade-name") {
+  id: ID!
+  version: Int!
+  name: String!
+}
+
+type Query {
+  tool(id: ID!): Tool @allow(roles: [MEMBER])
+  shelf(id: ID!): Shelf @allow(roles: [MEMBER])
+  tradeNames: [TradeName!]! @allow(roles: [MEMBER])
+}
+
+type Mutation {
+  """Adds a tool, and nothing else."""
+  addTool(
+    name: String! @spec(path: "entities.tool.properties.name")
+    shelf: ID @spec(path: "entities.tool.properties.shelf")
+  ): Tool!
+    @effect(kind: WRITE)
+    @allow(roles: [MEMBER])
+    @spec(creates: ["entities.tool"])
+
+  """Edits one tool. Declared idempotent, and still takes a key."""
+  renameTool(id: ID!, name: String! @spec(path: "entities.tool.properties.name")): ToolPayload!
+    @effect(kind: WRITE, idempotent: true)
+    @allow(roles: [MEMBER])
+    @spec(changes: ["entities.tool.properties.name"])
+
+  """Edits several tools with one new value."""
+  moveTools(
+    ids: [ID!]! @spec(path: "entities.tool")
+    shelf: ID! @spec(path: "entities.tool.properties.shelf")
+  ): MovePayload!
+    @effect(kind: WRITE)
+    @allow(roles: [MEMBER])
+    @spec(changes: ["entities.tool.properties.shelf"])
+
+  """Edits several tools, each with a value of its own."""
+  renameTools(items: [RenameInput!]!): MovePayload!
+    @effect(kind: WRITE)
+    @allow(roles: [MEMBER])
+    @spec(changes: ["entities.tool.properties.name"])
+
+  """Removes a tool, which is no edit."""
+  removeTool(id: ID!): ToolPayload!
+    @effect(kind: DESTRUCTIVE)
+    @allow(roles: [MEMBER])
+    @spec(removes: ["entities.tool"])
+
+  """Takes an ID the schema says nothing of."""
+  noteId(anything: ID!, text: String!): Boolean!
+    @effect(kind: WRITE)
+    @allow(roles: [MEMBER])
+
+  addTradeName(name: String! @spec(path: "entities.trade-name.properties.name")): TradeName!
+    @effect(kind: WRITE)
+    @allow(roles: [MEMBER, EDITOR])
+    @spec(creates: ["entities.trade-name"])
+
+  renameTradeName(id: ID!, name: String! @spec(path: "entities.trade-name.properties.name")): TradeName!
+    @effect(kind: WRITE)
+    @allow(roles: [EDITOR])
+    @spec(changes: ["entities.trade-name.properties.name"])
+}
+
+input RenameInput {
+  id: ID! @spec(path: "entities.tool")
+  name: String! @spec(path: "entities.tool.properties.name")
+}
+
+type ToolPayload {
+  tool: Tool
+  errors: [ToolError!]!
+}
+
+type MovePayload {
+  tools: [Tool!]!
+  errors: [ToolError!]!
+}
+
+union ToolError = NotFound

@@ -1,0 +1,14 @@
+format: https://github.com/clarabstract/spec-component/blob/v0.7/references/entity-spec-format.md
+entity: tool
+description: One tool a workshop keeps.
+label: "{properties.name}"
+properties:
+  name:
+    type: short-text
+    required: true
+  uses:
+    type: whole-number
+    required: true
+  shelf:
+    meaning: where it is kept
+    type: entities.shelf

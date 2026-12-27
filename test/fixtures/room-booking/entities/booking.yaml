@@ -1,4 +1,4 @@
-format: https://github.com/clarabstract/spec-component/blob/v0.5/references/entity-spec-format.md
+format: https://github.com/clarabstract/spec-component/blob/v0.7/references/entity-spec-format.md
 entity: booking
 description: >
   A room held for one span of time by a member of staff. A booking

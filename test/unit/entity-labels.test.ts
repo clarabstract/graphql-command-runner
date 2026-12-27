@@ -421,9 +421,9 @@ lifecycles:
       ),
     );
     const type = (name: string) => described.types.find((t) => t.name === name)!;
-    assert.deepEqual(type('Room').members[2], { name: 'name', refersTo: { kind: 'property', entity: 'room', property: 'name' } });
+    assert.deepEqual(type('Room').members[2], { name: 'name', refersTo: { kind: 'property', entity: 'room', property: 'name' }, takesIdOf: null });
     assert.deepEqual(type('In').refersTo, { kind: 'entity', entity: 'room' });
-    assert.deepEqual(described.operations.find((op) => op.name === 'touch')!.arguments, [{ name: 'id', refersTo: null }]);
+    assert.deepEqual(described.operations.find((op) => op.name === 'touch')!.arguments, [{ name: 'id', refersTo: null, takesIdOf: null }]);
   });
 
   it('gives a label the strictest level and any distrust of its links’ labels, followed through', () => {
@@ -462,18 +462,18 @@ lifecycles:
     assert.deepEqual(rooms.types.slice(0, 5).map((t) => t.name), ['Role', 'RoomKind', 'BookingStatus', 'Room', 'Booking']);
     assert.ok(!rooms.types.some((t) => ['Query', 'Mutation', 'NotFound', 'Effect', 'RoomCode', 'AddRoomError'].includes(t.name)));
     const type = (name: string) => rooms.types.find((t) => t.name === name)!;
-    assert.deepEqual(type('Role'), { name: 'Role', refersTo: null, members: ['STAFF', 'FACILITIES'].map((name) => ({ name, refersTo: null })) });
+    assert.deepEqual(type('Role'), { name: 'Role', refersTo: null, members: ['STAFF', 'FACILITIES'].map((name) => ({ name, refersTo: null, takesIdOf: null })) });
     assert.deepEqual(type('RoomKind').refersTo, { kind: 'property', entity: 'room', property: 'kind' });
-    assert.deepEqual(type('RoomKind').members[1], { name: 'FOCUS', refersTo: { kind: 'value', entity: 'room', property: 'kind', value: 'focus' } });
+    assert.deepEqual(type('RoomKind').members[1], { name: 'FOCUS', refersTo: { kind: 'value', entity: 'room', property: 'kind', value: 'focus' }, takesIdOf: null });
     assert.deepEqual(type('BookingStatus'), {
       name: 'BookingStatus',
       refersTo: { kind: 'lifecycle', entity: 'booking', lifecycle: 'status' },
-      members: ['held', 'confirmed', 'cancelled'].map((state) => ({ name: state.toUpperCase(), refersTo: { kind: 'state', entity: 'booking', lifecycle: 'status', state } })),
+      members: ['held', 'confirmed', 'cancelled'].map((state) => ({ name: state.toUpperCase(), refersTo: { kind: 'state', entity: 'booking', lifecycle: 'status', state }, takesIdOf: null })),
     });
     assert.deepEqual(type('Booking'), {
       name: 'Booking',
       refersTo: { kind: 'entity', entity: 'booking' },
-      members: [{ name: 'id', refersTo: null }, ...['room', 'start', 'end', 'holder', 'status'].map((name) => ({ name, refersTo: { kind: 'property', entity: 'booking', property: name } }))],
+      members: [{ name: 'id', refersTo: null, takesIdOf: null }, ...['room', 'start', 'end', 'holder', 'status'].map((name) => ({ name, refersTo: { kind: 'property', entity: 'booking', property: name }, takesIdOf: null }))],
     });
     assert.deepEqual(type('NotHeld').refersTo, { kind: 'transition', entity: 'booking', lifecycle: 'status', transition: 'confirm' });
     assert.equal(type('SlotTaken').refersTo, null);
@@ -486,8 +486,8 @@ lifecycles:
     assert.deepEqual(operation('removeRoom').removes, ['room']);
     assert.deepEqual(operation('cancelBooking').performs, [{ kind: 'transition', entity: 'booking', lifecycle: 'status', transition: 'cancel' }]);
     assert.deepEqual(operation('cancelBooking').arguments, [
-      { name: 'id', refersTo: null },
-      { name: 'idempotencyKey', refersTo: null },
+      { name: 'id', refersTo: null, takesIdOf: 'booking' },
+      { name: 'idempotencyKey', refersTo: null, takesIdOf: null },
     ]);
     const described = accepted(
       service(
@@ -498,9 +498,9 @@ lifecycles:
       ),
     );
     const name = { kind: 'property', entity: 'room', property: 'name' };
-    assert.deepEqual(described.operations[0]!.arguments, [{ name: 'id', refersTo: { kind: 'entity', entity: 'room' } }]);
+    assert.deepEqual(described.operations[0]!.arguments, [{ name: 'id', refersTo: { kind: 'entity', entity: 'room' }, takesIdOf: 'room' }]);
     assert.deepEqual(described.operations[1]!.changes, [name]);
-    assert.deepEqual(described.operations[1]!.arguments, [{ name: 'name', refersTo: name }, ...['rule', 'in', 'idempotencyKey'].map((n) => ({ name: n, refersTo: null }))]);
-    assert.deepEqual(described.types.find((t) => t.name === 'In')!.members, [{ name: 'code', refersTo: { kind: 'property', entity: 'room', property: 'code' } }, { name: 'name', refersTo: null }]);
+    assert.deepEqual(described.operations[1]!.arguments, [{ name: 'name', refersTo: name, takesIdOf: null }, ...['rule', 'in', 'idempotencyKey'].map((n) => ({ name: n, refersTo: null, takesIdOf: null }))]);
+    assert.deepEqual(described.types.find((t) => t.name === 'In')!.members, [{ name: 'code', refersTo: { kind: 'property', entity: 'room', property: 'code' }, takesIdOf: null }, { name: 'name', refersTo: null, takesIdOf: null }]);
   });
 });

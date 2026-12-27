@@ -28,6 +28,7 @@ describe('the outcome code table', () => {
       notFound: { graphql: null, rest: 404, jsonrpc: -32004, connect: 'not_found', mcp: 'isError' },
       declaredError: { graphql: null, rest: 409, jsonrpc: -32009, connect: 'failed_precondition', mcp: 'isError' },
       badInput: { graphql: 'BAD_USER_INPUT', rest: 400, jsonrpc: -32602, connect: 'invalid_argument', mcp: 'isError' },
+      outdated: { graphql: 'CONFLICT', rest: 409, jsonrpc: -32009, connect: 'aborted', mcp: 'isError' },
       unauthenticated: { graphql: 'UNAUTHENTICATED', rest: 401, jsonrpc: 401, connect: 'unauthenticated', mcp: 401 },
       missingScope: { graphql: 'FORBIDDEN', rest: 403, jsonrpc: -32003, connect: 'permission_denied', mcp: 403 },
       notAllowed: { graphql: 'FORBIDDEN', rest: 403, jsonrpc: -32003, connect: 'permission_denied', mcp: 'isError' },
@@ -45,7 +46,7 @@ describe('the outcome code table', () => {
 });
 
 describe('every response', () => {
-  const admin: Caller = { ...member, roles: ['MEMBER', 'ADMIN'] };
+  const admin: Caller = { ...member, roles: ['MEMBER', 'ADMIN'], scopes: ['notes:read', 'notes:admin'] };
   const cases: [Outcome, ExecuteRequest, Record<string, Handler>][] = [
     ['ok', { document: '{ notes { id } }', caller: member }, { notes: () => [note()] }],
     ['ok', { document: '{ adminReport }', caller: admin }, { adminReport: () => null }],
@@ -122,7 +123,7 @@ describe('ok, notFound and declaredError', () => {
   });
 
   it('is ok for a nullable value that is not an entity, with null as the result', async () => {
-    const admin: Caller = { ...member, roles: ['ADMIN'] };
+    const admin: Caller = { ...member, roles: ['ADMIN'], scopes: ['notes:read', 'notes:admin'] };
     const { runner } = await setup({ adminReport: () => null, scalarValues: () => null });
     const report = await runner.execute({ document: '{ adminReport }', caller: admin });
     assert.equal(report.outcome, 'ok');

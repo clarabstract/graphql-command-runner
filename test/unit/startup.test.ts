@@ -1,12 +1,12 @@
 // createCommandRunner's start: what it checks before and without a database,
-// and the arguments it refuses before anything runs. The named connection and
-// the key table are tested against a real database in test/db.
+// and the arguments it refuses before anything runs. The tables
+// it looks at are tested against a real database in test/db.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { TenantWallError } from 'pg-tenant-guard';
-import { createCommandRunner, ServiceDefinitionError, StartupCheckError, type CommandRunnerOptions, type Handler } from '../../src/index.ts';
+import { createCommandRunner, ServiceDefinitionError, StartupCheckError, type Handler } from '../../src/index.ts';
 import { definitionOf, fixtureDefinition } from '../support/definitions.ts';
-import { fakeSql, memoryLog } from '../support/fake-sql.ts';
+import { fakeSql, memoryLog, type FakeSqlOptions } from '../support/fake-sql.ts';
 import { newWireId } from '../support/ids.ts';
 
 const R = '@allow(roles: [MEMBER])';
@@ -46,56 +46,24 @@ describe('createCommandRunner', () => {
   });
 });
 
-describe('wallCheck', () => {
-  const base = (): CommandRunnerOptions => ({ ...notes, handlers: noteHandlers, sql: fakeSql().sql });
+describe('the tables the runner needs', () => {
+  const start = async (tables: FakeSqlOptions['tables'], schema: string) => {
+    const definition = definitionOf(schema);
+    return createCommandRunner({ ...definition, sql: fakeSql({ tables }).sql, handlers: { q: () => 1, ...(schema === query ? {} : { m: () => 1 }) } });
+  };
+  const query = `type Query { q: Int ${R} }`;
+  const keyed = `${query} type Mutation { m: Int ${W} }`;
+  const unkeyed = `${query} type Mutation { m: Int @effect(kind: WRITE, idempotent: true) @allow(roles: [MEMBER]) }`;
+  const refusedAs = (reason: string) => (error: unknown) => error instanceof StartupCheckError && error.reason === reason && error.name === 'StartupCheckError';
 
-  async function notNamed(wallCheck: unknown) {
-    const { sql, transactions } = fakeSql();
-    await assert.rejects(
-      createCommandRunner({ ...base(), sql, wallCheck } as CommandRunnerOptions),
-      (error: unknown) => error instanceof StartupCheckError && error.reason === 'connection_not_named' && error.name === 'StartupCheckError',
-      JSON.stringify(wallCheck) ?? 'undefined',
-    );
-    assert.equal(transactions.length, 0, 'the check did not fall back to sql');
-  }
-
-  it('refuses a wallCheck property that is undefined, null or not an object', async () => {
-    for (const wallCheck of [undefined, null, 5, 'postgres://user@host/db', true, []]) await notNamed(wallCheck);
+  it('are none for a service that only reads', async () => {
+    await start({ idempotency_key: undefined, operation_run: undefined }, query);
   });
 
-  it('refuses a wallCheck whose connectionUrl is missing, undefined, empty, only white space or not a string', async () => {
-    for (const wallCheck of [{}, { connectionUrl: undefined }, { connectionUrl: '' }, { connectionUrl: '  ' }, { connectionUrl: '\t\n' }, { connectionUrl: 5 }, { connectionUrl: null }, { connectionUrl: ['postgres://x'] }]) {
-      await notNamed(wallCheck);
-    }
-  });
-
-  it('checks on sql when options has no wallCheck property at all', async () => {
-    const { sql } = fakeSql();
-    const options: CommandRunnerOptions = { ...notes, handlers: noteHandlers, sql };
-    assert.ok(!('wallCheck' in options));
-    assert.ok(await createCommandRunner(options));
-  });
-
-  it('puts the definition’s problems before a wallCheck that names nothing', async () => {
-    const { sql, transactions } = fakeSql();
-    await assert.rejects(
-      createCommandRunner({ ...notes, name: 'Notes', handlers: noteHandlers, sql, wallCheck: {} as never }),
-      (error: unknown) => error instanceof ServiceDefinitionError,
-    );
-    assert.equal(transactions.length, 0);
-  });
-
-  it('refuses a URL that is no postgres URL as connection_failed, without repeating it', async () => {
-    const { sql, transactions } = fakeSql();
-    const url = 'not-a-url-user:hunter2@somewhere/db';
-    await assert.rejects(createCommandRunner({ ...base(), sql, wallCheck: { connectionUrl: url } }), (error: unknown) => {
-      assert.ok(error instanceof StartupCheckError);
-      assert.equal(error.reason, 'connection_failed');
-      assert.ok(!error.message.includes('hunter2') && !error.message.includes('somewhere'), error.message);
-      assert.ok(!JSON.stringify(Object.values(error)).includes('hunter2'));
-      return true;
-    });
-    assert.equal(transactions.length, 0);
+  it('are the key table when a mutation takes a key, and the run table whenever there is a mutation', async () => {
+    await start({ idempotency_key: undefined }, unkeyed);
+    await assert.rejects(start({ idempotency_key: undefined }, keyed), refusedAs('key_table_unusable'));
+    await assert.rejects(start({ operation_run: undefined }, unkeyed), refusedAs('run_table_unusable'));
   });
 });
 

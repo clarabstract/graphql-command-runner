@@ -1,4 +1,4 @@
-format: https://github.com/clarabstract/spec-component/blob/v0.5/references/entity-spec-format.md
+format: https://github.com/clarabstract/spec-component/blob/v0.7/references/entity-spec-format.md
 entity: room
 description: >
   A meeting room in the office that staff can book. Facilities keep

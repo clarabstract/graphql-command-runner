@@ -1,7 +1,7 @@
 /**
  * What the framework declares for every service, added to each schema. The
- * text of framework-declarations.graphql in spec-component v0.5:
- * https://github.com/clarabstract/spec-component/blob/v0.5/references/framework-declarations.graphql
+ * text of framework-declarations.graphql in spec-component v0.7:
+ * https://github.com/clarabstract/spec-component/blob/v0.7/references/framework-declarations.graphql
  */
 export const FRAMEWORK_DECLARATIONS = `# Declarations the framework merges into every schema. An app schema
 # never repeats them. Copied into each service's spec/ as
@@ -44,4 +44,20 @@ directive @spec(
 ) on SCHEMA | OBJECT | FIELD_DEFINITION | ARGUMENT_DEFINITION | ENUM | SCALAR | INPUT_OBJECT | INPUT_FIELD_DEFINITION
 directive @emits(events: [String!]!) on FIELD_DEFINITION
 directive @tags(names: [String!]!) on FIELD_DEFINITION
+`;
+
+/** What the runner adds to those, as `ServiceDefinition` describes. */
+export const RUNNER_DECLARATIONS = `
+"""This role counts for a caller without the service's admin scope."""
+directive @chat on ENUM_VALUE
+
+"""This isn't the new value of a property of a record the operation acts on."""
+directive @notNewValue on ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION
+
+"""One record, and the version of it that an edit was based on."""
+input RecordVersion {
+  id: ID!
+  """The record's \`version\` when it was last read."""
+  version: Int!
+}
 `;

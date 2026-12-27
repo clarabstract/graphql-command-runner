@@ -15,13 +15,14 @@ import {
 } from 'graphql';
 import type { EntitySpecs } from './entity-specs.ts';
 import { entityOf } from './link-positions.ts';
-import { camelCase, screamingSnakeCase } from './names.ts';
+import { VERSION_ARGUMENT, camelCase, screamingSnakeCase } from './names.ts';
 import { report, type Problems } from './problems.ts';
+import { isRecordVersion, takesIdOf } from './record-references.ts';
 import { isRootType, specPathOf, type Operation, type ServiceSchema } from './service-schema.ts';
 import type { OperationDescription, SpecItem, SpecItemOf, TypeDescription } from './types.ts';
 
 /** The item of a valid entity spec that `reference` names, or undefined when it names none of the kinds a `SpecItem` has. */
-function itemAt(specs: EntitySpecs, reference: string): SpecItem | undefined {
+export function itemAt(specs: EntitySpecs, reference: string): SpecItem | undefined {
   const [folder, entity, section, key, inner, innerKey, ...more] = reference.split('.');
   const spec = folder === 'entities' && entity !== undefined ? specs.get(entity) : undefined;
   if (!spec || entity === undefined || more.length > 0) return undefined;
@@ -45,7 +46,7 @@ function namesUnreadEntity(specs: EntitySpecs, reference: string): boolean {
 /** What a field of the object type `type` refers to. */
 export function fieldRefersTo(schema: GraphQLSchema, specs: EntitySpecs, type: GraphQLObjectType, field: GraphQLField<unknown, unknown>): SpecItem | null {
   const entity = entityOf(schema, type);
-  if (entity !== undefined && field.name === 'id') return null;
+  if (entity !== undefined && (field.name === 'id' || (isRecordVersion(field) && !specs.get(entity)?.properties.has('version')))) return null;
   const path = specPathOf(schema, field);
   if (path !== undefined) return itemAt(specs, path) ?? null;
   const property = entity === undefined ? undefined : [...(specs.get(entity)?.properties.keys() ?? [])].find((key) => camelCase(key) === field.name);
@@ -53,7 +54,7 @@ export function fieldRefersTo(schema: GraphQLSchema, specs: EntitySpecs, type: G
 }
 
 /** What `path` on an argument or input field refers to. */
-const pathRefersTo = (schema: GraphQLSchema, specs: EntitySpecs, on: GraphQLArgument | GraphQLInputField): SpecItem | null => itemAt(specs, specPathOf(schema, on) ?? '') ?? null;
+export const pathRefersTo = (schema: GraphQLSchema, specs: EntitySpecs, on: GraphQLArgument | GraphQLInputField): SpecItem | null => itemAt(specs, specPathOf(schema, on) ?? '') ?? null;
 
 /** The value or state each value of an enum refers to, when the enum's `path` names `item`. */
 function enumMember(specs: EntitySpecs, item: SpecItem | undefined, name: string): SpecItem | null {
@@ -72,6 +73,9 @@ function enumMember(specs: EntitySpecs, item: SpecItem | undefined, name: string
 
 /** The arguments of one `@spec`. */
 type SpecArguments = { readonly path?: string | null } & { readonly [list in 'creates' | 'performs' | 'changes' | 'removes']?: readonly string[] | null };
+
+/** The arguments of an operation's own `@spec`. */
+export const specOf = (schema: GraphQLSchema, field: GraphQLField<unknown, unknown>) => getDirectiveValues(schema.getDirective('spec')!, field.astNode!) as SpecArguments | undefined;
 
 /** The kind of item each list of `@spec` holds, for those that say what an operation does. */
 const LISTS = [
@@ -143,21 +147,21 @@ export function describeTypes(service: ServiceSchema, specs: EntitySpecs): TypeD
   const refersTo = (type: Parameters<typeof specPathOf>[1]) => itemAt(specs, specPathOf(schema, type) ?? '');
   const describeEnum = (type: GraphQLEnumType): TypeDescription => {
     const item = refersTo(type);
-    return { name: type.name, refersTo: item?.kind === 'property' || item?.kind === 'lifecycle' ? item : null, members: type.getValues().map(({ name }) => ({ name, refersTo: enumMember(specs, item, name) })) };
+    return { name: type.name, refersTo: item?.kind === 'property' || item?.kind === 'lifecycle' ? item : null, members: type.getValues().map(({ name }) => ({ name, refersTo: enumMember(specs, item, name), takesIdOf: null })) };
   };
   return ownTypes(service).flatMap((type): TypeDescription[] => {
     if (isEnumType(type)) return [describeEnum(type)];
     if (isInputObjectType(type)) {
-      return [{ name: type.name, refersTo: refersTo(type) ?? null, members: Object.values(type.getFields()).map((f) => ({ name: f.name, refersTo: pathRefersTo(schema, specs, f) })) }];
+      return [{ name: type.name, refersTo: refersTo(type) ?? null, members: Object.values(type.getFields()).map((f) => ({ name: f.name, refersTo: pathRefersTo(schema, specs, f), takesIdOf: takesIdOf(schema, specs, f) })) }];
     }
     if (!isObjectType(type) || isRootType(schema, type)) return [];
-    return [{ name: type.name, refersTo: refersTo(type) ?? null, members: Object.values(type.getFields()).map((f) => ({ name: f.name, refersTo: fieldRefersTo(schema, specs, type, f) })) }];
+    return [{ name: type.name, refersTo: refersTo(type) ?? null, members: Object.values(type.getFields()).map((f) => ({ name: f.name, refersTo: fieldRefersTo(schema, specs, type, f), takesIdOf: null })) }];
   });
 }
 
 /** What `operation`'s `@spec` and its arguments' refer to. Only for a service with no problem. */
-export function describeReferences(schema: GraphQLSchema, specs: EntitySpecs, { field }: Operation): Pick<OperationDescription, 'creates' | 'performs' | 'changes' | 'removes' | 'arguments'> {
-  const args = getDirectiveValues(schema.getDirective('spec')!, field.astNode!) as SpecArguments | undefined;
+export function describeReferences(schema: GraphQLSchema, specs: EntitySpecs, { field, records }: Operation): Pick<OperationDescription, 'actsOn' | 'actsOnSeveral' | 'versionArgument' | 'creates' | 'performs' | 'changes' | 'removes' | 'arguments'> {
+  const args = specOf(schema, field);
   const items = <K extends SpecItem['kind']>(references: readonly string[] | null | undefined, kind: K) =>
     [...new Set(references ?? [])].map((reference) => itemAt(specs, reference)).filter((item): item is SpecItemOf<K> => item?.kind === kind);
   return {
@@ -165,6 +169,13 @@ export function describeReferences(schema: GraphQLSchema, specs: EntitySpecs, { 
     performs: items(args?.performs, 'transition'),
     changes: items(args?.changes, 'property'),
     removes: items(args?.removes, 'entity').map((item) => item.entity),
-    arguments: field.args.map((arg) => ({ name: arg.name, refersTo: pathRefersTo(schema, specs, arg) })),
+    actsOn: records.actsOn,
+    actsOnSeveral: records.actsOnSeveral,
+    versionArgument: records.edit ? VERSION_ARGUMENT : null,
+    arguments: field.args.map((arg) => ({
+      name: arg.name,
+      refersTo: pathRefersTo(schema, specs, arg),
+      takesIdOf: takesIdOf(schema, specs, arg) ?? (records.actsOn?.idPath.length === 1 && records.actsOn.idPath[0] === arg.name ? records.actsOn.entity : null),
+    })),
   };
 }

@@ -24,7 +24,8 @@ const newCaller = (over: Partial<Caller> = {}): Caller => ({
   userId: newWireId(),
   tenantId: newWireId(),
   roles: ['MEMBER'],
-  scopes: ['notes:read', 'notes:write'],
+  // The admin scope too, so that every role a test gives counts.
+  scopes: ['notes:read', 'notes:write', 'notes:admin'],
   ...over,
 });
 
@@ -174,7 +175,7 @@ describe('execute', () => {
     const { runner, transactions } = await setup({
       notes: async ({ caller }) => {
         await new Promise((resolve) => setImmediate(resolve));
-        seen.push(`${caller.userId}/${caller.tenantId}/${[...caller.roles].sort().join()}`);
+        seen.push(`${caller.userId}/${caller.tenantId}/${caller.roles.join()}`);
         return [];
       },
     });
@@ -183,7 +184,7 @@ describe('execute', () => {
     assert.ok(results.every((r) => r.outcome === 'ok'));
     assert.deepEqual(
       [...seen].sort(),
-      callers.map((c, i) => `${decodeId(c.userId)}/${decodeId(c.tenantId)}/${i % 2 ? 'ADMIN,MEMBER' : 'MEMBER'}`).sort(),
+      callers.map((c, i) => `${decodeId(c.userId)}/${decodeId(c.tenantId)}/${i % 2 ? 'MEMBER,ADMIN' : 'MEMBER'}`).sort(),
     );
     assert.equal(transactions.length, 20);
   });
@@ -327,8 +328,8 @@ describe('roles and scopes', () => {
     const denied = await runner.execute({ document: '{ adminReport }', caller: newCaller({ roles: ['admin', 'SUPERUSER'] }) });
     assert.equal(denied.outcome, 'notAllowed');
     await runner.execute({ document: '{ notes { id } }', caller: newCaller({ roles: ['MEMBER', 'SUPERUSER', 'ADMIN', 'MEMBER', 'ADMIN'] }) });
-    assert.deepEqual([...seen].sort(), ['ADMIN', 'MEMBER']);
-    assert.deepEqual(String(transactions[0]?.settings.roles).split(',').sort(), ['ADMIN', 'MEMBER']);
+    assert.deepEqual(seen, ['MEMBER', 'ADMIN']);
+    assert.equal(transactions[0]?.settings.roles, 'MEMBER,ADMIN');
   });
 
   it('drops every role name the schema does not declare, however odd, and never refuses the call for one', async () => {
@@ -447,18 +448,6 @@ describe('one root field per document', () => {
     });
   }
 
-  it('is refused the same way when a service registers it among its documents', () => {
-    const definition = fixtureDefinition('notes');
-    for (const [label, document] of refused) {
-      if (label.includes('named to run')) continue;
-      assert.throws(
-        () => describeService({ ...definition, documents: { clientDocument: document } }),
-        (error: unknown) => error instanceof ServiceDefinitionError && error.problems.some((p) => p.check === 'document_refused' && p.object === 'clientDocument'),
-        label,
-      );
-    }
-  });
-
   it('runs one root field, written directly or through fragments, whatever it is named', async () => {
     const { runner, transactions } = await setup();
     const caller = newCaller({ roles: ['MEMBER', 'ADMIN'] });
@@ -511,10 +500,10 @@ describe('one root field per document', () => {
   });
 });
 
-describe('one response key for each field of a type', () => {
+describe('response keys', () => {
   const caller = newCaller();
   const ADD = 'mutation { addNote(body: "b", colour: RED)';
-  const refused: [string, string][] = [
+  const fine: [string, string][] = [
     ['two aliases of one field of one type', '{ notes { a: body b: body } }'],
     ['the field itself and an alias of it', '{ notes { body b: body } }'],
     ['an alias of the field and the field itself, apart', `${ADD} { note { t: body } errors { ... on BodyTaken { note { body } } } } }`],
@@ -529,19 +518,6 @@ describe('one response key for each field of a type', () => {
     ['two aliases in introspection', '{ __schema { types { a: name b: name } } }'],
     ['an alias in introspection, and the field itself elsewhere', '{ __schema { queryType { n: name } types { name } } }'],
     ['the aliases of a fragment on introspection', '{ __schema { types { ...T } } } fragment T on __Type { a: name b: name }'],
-  ];
-  for (const [what, document] of refused) {
-    it(`refuses ${what}, before any handler runs`, async () => {
-      const calls: string[] = [];
-      const { runner, transactions } = await setup({ notes: () => (calls.push('notes'), []), addNote: () => (calls.push('addNote'), { note: note() }) });
-      const result = await runner.execute({ document, caller });
-      assert.equal(result.outcome, 'badInput');
-      assert.deepEqual(calls, []);
-      assert.equal(transactions.length, 0);
-    });
-  }
-
-  const fine: [string, string][] = [
     ['one field under a response key of its own', '{ notes { t: body } }'],
     ['the same rename everywhere', `${ADD} { note { t: body } errors { ... on BodyTaken { note { t: body } } } } }`],
     ['the same rename in a fragment and outside it', '{ notes { t: body ...A } } fragment A on Note { t: body }'],
@@ -558,6 +534,12 @@ describe('one response key for each field of a type', () => {
       assert.ok(result.outcome === 'ok' || result.outcome === 'declaredError', `${what}: ${result.outcome} ${messageOf(result)}`);
     });
   }
+
+  it('gives one field under each of its keys', async () => {
+    const { runner } = await setup({ notes: () => [note()] });
+    const result = await runner.execute({ document: '{ notes { a: body body } }', caller });
+    assert.deepEqual(plain(result.response), { data: { notes: [{ a: 'b', body: 'b' }] } });
+  });
 
   it('answers a renamed field under its new key', async () => {
     const { runner } = await setup({ notes: () => [note()] });
@@ -673,12 +655,12 @@ describe('the arguments a handler gets', () => {
 });
 
 describe('the caller a handler gets', () => {
-  it('has the userId and tenantId as lower-case UUIDs and the declared roles, and nothing else', async () => {
+  it('has the userId and tenantId as lower-case UUIDs and the declared roles in schema order, and nothing else', async () => {
     let seen: unknown;
     const { runner } = await setup({ notes: ({ caller }) => ((seen = plain(caller)), []) });
     const caller = newCaller({ roles: ['ADMIN', 'MEMBER', 'GUEST'] });
     await runner.execute({ document: '{ notes { id } }', caller: { ...caller, userId: caller.userId.toUpperCase(), tenantId: caller.tenantId.toUpperCase() } });
-    assert.deepEqual(seen, { userId: decodeId(caller.userId), tenantId: decodeId(caller.tenantId), roles: ['ADMIN', 'MEMBER'] });
+    assert.deepEqual(seen, { userId: decodeId(caller.userId), tenantId: decodeId(caller.tenantId), roles: ['MEMBER', 'ADMIN'] });
   });
 
   it('is made for the call alone: what one handler does to it changes nothing for the next call', async () => {

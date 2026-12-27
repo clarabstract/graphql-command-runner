@@ -9,22 +9,25 @@
 
 You give it a service's GraphQL schema, entity specs and one handler per
 query or mutation. It checks them, checks your database, and gives you a
-runner with one method, `execute`. `execute` takes a GraphQL document and a
-caller, checks scope, roles and arguments, runs the handler in one
-tenant-scoped Postgres transaction (through pg-tenant-guard), and returns how
-the call ended. The transaction commits only when the call succeeded.
+runner. Its `execute` takes a GraphQL document and a caller, checks scope,
+roles and arguments, runs the handler in one tenant-scoped Postgres
+transaction (through pg-tenant-guard), and returns how the call ended. The
+transaction commits only when the call succeeded. An edit based on an
+outdated copy of a record is refused, and each mutation that succeeds is
+recorded with who ran it.
 
 The runner speaks no protocol and reads no HTTP. Whatever sits in front of it
 (GraphQL, REST, MCP, ...) authenticates the request, builds a `Caller`, calls
 `execute` and sends back the result.
 
 The schema follows the
-[operation spec format](https://github.com/clarabstract/spec-component/blob/v0.5/references/operation-spec-format.md).
+[operation spec format](https://github.com/clarabstract/spec-component/blob/v0.7/references/operation-spec-format.md).
 The runner adds the
-[framework declarations](https://github.com/clarabstract/spec-component/blob/v0.5/references/framework-declarations.graphql)
-(`@allow`, `@effect`, `@spec`, `Error`, `NotFound`), so your schema text must
-not repeat them. Entity specs follow the
-[entity spec format](https://github.com/clarabstract/spec-component/blob/v0.5/references/entity-spec-format.md).
+[framework declarations](https://github.com/clarabstract/spec-component/blob/v0.7/references/framework-declarations.graphql)
+(`@allow`, `@effect`, `@spec`, `Error`, `NotFound`) and `@chat`,
+`@notNewValue` and `RecordVersion`, so your schema text must not repeat
+them. Entity specs follow the
+[entity spec format](https://github.com/clarabstract/spec-component/blob/v0.7/references/entity-spec-format.md).
 
 Requirements: Node.js 22.15 or later, and PostgreSQL 15 or later, which the
 startup check enforces through pg-tenant-guard. The service's login must have two
@@ -52,7 +55,7 @@ schema {
 }
 
 enum Role {
-  MEMBER
+  MEMBER @chat
   ADMIN
 }
 
@@ -94,7 +97,7 @@ type BodyTaken implements Error {
 `entities/note.yaml`:
 
 ```yaml
-format: https://github.com/clarabstract/spec-component/blob/v0.5/references/entity-spec-format.md
+format: https://github.com/clarabstract/spec-component/blob/v0.7/references/entity-spec-format.md
 entity: note
 description: A short text kept by one household.
 identity:
@@ -113,11 +116,15 @@ properties:
     set-by: system
 ```
 
+`@chat` lets `MEMBER` count for a caller who doesn't have the service's admin
+scope (see "Scopes and roles").
+
 Database setup, run once by the deployment as the role that owns the tables.
 The table's policies take the tenant from `app.tenant_id`, which the runner
 sets for each transaction. In this example one script makes the service's own
-table too. Whatever makes that one, the idempotency key table and the login's
-grant on it are the deployment setup's, not the service's own migrations'.
+table too. Whatever makes that one, the runner's two tables (`idempotency_key`
+and `operation_run`) and the login's grants on them are the deployment
+setup's, not the service's own migrations'.
 
 The service's login must not own the tables, and must not be able to create
 temporary tables, which Postgres lets every login do by default. The database's
@@ -130,6 +137,7 @@ import postgres from 'postgres';
 import {
   BadInputError,
   IDEMPOTENCY_KEY_TABLE_SQL,
+  OPERATION_RUN_TABLE_SQL,
   createCommandRunner,
   newId,
   type ExecuteResult,
@@ -158,6 +166,9 @@ GRANT SELECT, INSERT ON note TO ${login};
 
 ${IDEMPOTENCY_KEY_TABLE_SQL}
 GRANT SELECT, INSERT, UPDATE ON idempotency_key TO ${login};
+
+${OPERATION_RUN_TABLE_SQL}
+GRANT INSERT ON operation_run TO ${login};
 `;
 
 const owner = postgres(process.env.OWNER_DATABASE_URL!, { max: 1 });
@@ -209,9 +220,7 @@ const runner = await createCommandRunner({
   schema: readFileSync('schema.graphql', 'utf8'),
   entitySpecs: [readFileSync('entities/note.yaml', 'utf8')],
   handlers,
-  sql,
-  // Needed when `sql` goes through a pooler. See "Startup check".
-  wallCheck: { connectionUrl: process.env.SERVICE_DIRECT_DATABASE_URL },
+  sql, // straight to the database, not through a pooler. See "Startup check".
 });
 ```
 
@@ -243,7 +252,7 @@ switch (executed.outcome) {
     console.log(executed.scope, executed.message);
     break;
   default:
-    console.log(executed.outcome, executed.message); // badInput, notAllowed, internal
+    console.log(executed.outcome, executed.message); // badInput, notAllowed, outdated, internal
 }
 ```
 
@@ -255,7 +264,8 @@ switch (executed.outcome) {
 
 A handler is called with `{ args, tx, caller }`.
 
-- `args`: the operation's arguments, without `idempotencyKey`. An `ID` is a
+- `args`: the operation's arguments, without `idempotencyKey` and
+  `expectedVersion`. An `ID` is a
   lower-case UUID, a `Date` is `YYYY-MM-DD`, a `DateTime` is RFC 3339 in UTC,
   a `Decimal` is a plain decimal string. An argument the caller left out and
   that has no default is absent.
@@ -275,7 +285,7 @@ A handler is called with `{ args, tx, caller }`.
   transaction. Don't use `COPY`: one left open or unread can hold its
   connection for good, because neither timeout ends it.
 - `caller`: `{ userId, tenantId, roles }`, a copy for this call. IDs are
-  UUIDs. `roles` holds only roles the schema's `Role` enum declares.
+  UUIDs. `roles` holds only the roles that count (see "Scopes and roles").
 
 A forgotten `await` is easy to miss. postgres.js sends a query only when something
 asks for its result, so a bare `` tx`insert …` `` is never sent and the call is
@@ -341,6 +351,7 @@ means no code on that surface.
 | `unauthenticated` | `UNAUTHENTICATED` | 401 | 401 | `unauthenticated` | 401 |
 | `missingScope` | `FORBIDDEN` | 403 | -32003 | `permission_denied` | 403 |
 | `notAllowed` | `FORBIDDEN` | 403 | -32003 | `permission_denied` | `isError` |
+| `outdated` | `CONFLICT` | 409 | -32009 | `aborted` | `isError` |
 | `internal` | `INTERNAL_SERVER_ERROR` | 500 | -32603 | `internal` | `isError` |
 
 - `ok`: it ran and returned no declared error.
@@ -352,17 +363,16 @@ means no code on that surface.
 - `unauthenticated`: only a surface's token check gives this. `execute` never
   does.
 - `missingScope`: the caller lacks the operation's scope.
-- `notAllowed`: the caller holds none of the roles the operation allows.
+- `notAllowed`: none of the caller's roles that count is one the operation
+  allows.
+- `outdated`: an edit was based on a version of a record that isn't its
+  version now.
 - `internal`: anything else. The message is always `Unexpected error.`
 
 A negative `jsonrpc` number is a JSON-RPC error code. A positive one is an
 HTTP status for a request refused whole. For `mcp`, `isError` is a tool
 result with `isError: true`, and a number is an HTTP status. The `.d.ts`
 documentation of `OUTCOME_CODES` has the rest of the MCP rules.
-
-Scopes are `<name>:read` for every query and `<name>:write` for every
-mutation (here `notes:read` and `notes:write`). Neither implies the other.
-`runner.service.scopes` has them.
 
 ### `result` and `response`
 
@@ -382,20 +392,113 @@ document selected.
   `response.data`.
 - When a null entity is `notFound`, `result` is `null` and `errors` holds one
   `NotFound` with a message. `response` just has the null.
-- `badInput`, `notAllowed` and `internal` have `message`. `missingScope` has
-  `message` and `scope`.
+- `badInput`, `notAllowed`, `outdated` and `internal` have `message`.
+  `missingScope` has `message` and `scope`.
 
 Operations come with a ready document for the non-GraphQL surfaces:
 `OperationDescription.responseDocument` selects exactly what `result`
-describes, with one variable per argument (`idempotencyKey` included).
+describes, with one variable per argument (`expectedVersion` and
+`idempotencyKey` included).
+
+## Scopes and roles
+
+Scopes are `<name>:read` for every query and `<name>:write` for every
+mutation (here `notes:read` and `notes:write`). A third, `<name>:admin`, is
+needed by no operation. None implies another. `runner.service.scopes` has
+them.
+
+Not every role the caller lists counts. With the admin scope, every role that
+the schema's `Role` enum declares counts. Without it, only `CHAT` and the
+roles marked `@chat` do. So a service whose roles aren't `CHAT` marks with
+`@chat` each one that should work without the admin scope. `SCRIPT` can't be
+marked. Roles that don't count are dropped before the role check, so the
+handler, the database's `app.roles` and the run record never see them.
+`runner.countedRoles(caller)` gives the ones that do, for a surface that shows
+a caller what they may do.
+
+## Edits
+
+A mutation is an edit when the schema says which existing record or records it
+acts on and it takes a new value for one of their properties. A removal, or a
+transition that takes no new value, isn't one. An edit is refused as
+`outdated` when a record has changed since the caller read it.
+
+- Each object type for the entity has a field `version: Int!`, which the
+  handler returns. It isn't in the entity spec.
+- The runner adds an `expectedVersion` argument: `Int!` for one record, and
+  `[RecordVersion!]!` (`{ id, version }`, one for each record, in any order)
+  for a list of records. A list holds at most `EDIT_LIMITS.maxRecords`
+  (1,000) records.
+- Before the handler runs, the runner locks the records and compares their
+  versions. The handler has no version to compare.
+- The runner has to be able to tell what every argument is for. Each one is the
+  record's ID, has a `@spec` path to a property of that entity, or is marked
+  `@notNewValue`, such as an amount to add to a stock. A schema that leaves
+  this open is refused.
+
+The service supplies the version. The table is named as the entity's key in
+snake_case, with `id uuid` and `version integer` columns, and the login needs
+to read both and to have `UPDATE` on some column so that it can lock rows. The
+database counts the version up on every change, whoever makes it. Neither the
+runner nor a handler sets it. For example, if `note` could be edited:
+
+```sql
+ALTER TABLE note ADD COLUMN version integer NOT NULL DEFAULT 1;
+CREATE FUNCTION count_version() RETURNS trigger LANGUAGE plpgsql AS
+  $$ BEGIN NEW.version := OLD.version + 1; RETURN NEW; END $$;
+CREATE TRIGGER note_version BEFORE UPDATE ON note
+  FOR EACH ROW EXECUTE FUNCTION count_version();
+```
+
+The startup check doesn't test that the version goes up. Where it doesn't, an
+outdated edit goes through.
+
+## Entities every tenant shares
+
+An entity spec with `belongs-to: every-tenant` describes records that belong to
+no tenant and that every tenant reads. Its `written-by` says who may write
+them:
+
+```yaml
+belongs-to: every-tenant
+written-by:
+  add: everyone # or a list of roles, or nobody
+  change: [ADMIN]
+  remove: nobody
+```
+
+The table has no `tenant_id`, and has the policies that pg-tenant-guard's
+`SharedTable` describes for those roles. The runner tells the startup check
+about each such table, so a service whose tables don't match its specs doesn't
+start. A mutation can't allow a role that `written-by` doesn't let do what the
+mutation does, and a shared entity can't link to one that isn't shared.
+
+The policies are only what holds when a handler's SQL is wrong. A plain update
+or delete that they don't allow changes no row and raises nothing, so a
+handler that needs to know counts the rows it changed.
+
+## Who ran what
+
+Each mutation that ends `ok` adds one row to `operation_run`, in its own
+transaction: the tenant, a random run ID, the user, the roles that counted, the
+operation's name, when the transaction began, and `records`, a list of the
+entity and ID of each record the operation was given or gave back. No other
+argument or value is kept. A query, any other outcome and a repeat of a keyed
+call add none.
+
+The deployment setup creates the table with `OPERATION_RUN_TABLE_SQL`, by the
+same rules as the key table, and grants the service's login `INSERT` on it and
+nothing else. The service can add to the record but can't read, change or
+remove it. The role that owns the tables reads it.
 
 ## What is refused in a document
 
 `execute` refuses these as `badInput`, before any scope or role check and
 before any transaction opens:
 
-- A document over `DOCUMENT_LIMITS`: 10,000 tokens (comments not counted) or
-  nesting 16 levels deep. The full introspection query fits.
+- A document over `DOCUMENT_LIMITS`: 10,000 tokens (comments not counted),
+  nesting 16 levels deep, or 500 selected fields, counting each alias and each
+  spread of a fragment. The full introspection query fits.
 - A document that doesn't parse or doesn't validate against the schema.
 - A document that doesn't hold exactly one operation definition selecting
   exactly one root field. Root fields count as written: each alias, each
@@ -405,15 +508,18 @@ before any transaction opens:
   is an entity reached from inside another entity. The entity an operation
   returns itself, directly or in its payload, page or declared error, is
   selectable in full.
-- One field of one type selected under more than one response key, over the
-  whole document: `a: body b: body` is refused, and so is `body` in one
-  place and `b: body` in another. Using the same alias everywhere is fine.
 - An `operationName` that doesn't name the document's operation.
 - A malformed value written in the document, a variable's default included.
 
 Variable values are checked after the role check, with the same `badInput`
 outcome. The wire forms are in the `execute` documentation. IDs are 26
-Crockford base32 characters.
+Crockford base32 characters. An edit of several records is refused at the same
+point when its list is empty, too long or names a record twice, or when
+`expectedVersion` doesn't match the list.
+
+A response over `RESPONSE_LIMITS` (4,000,000 characters of keys and values in
+`data`) is also `badInput`, after the handler has run, and everything the call
+wrote is undone.
 
 A document whose one root field is `__schema`, `__type` or `__typename` is
 introspection. It skips the scope and role checks, opens no transaction and
@@ -421,16 +527,16 @@ is `ok` for any caller. Its `result` is `null`.
 
 ## Idempotency keys
 
-Every mutation not declared `@effect(idempotent: true)` gets an optional
-`idempotencyKey: String` argument, 1 to 255 characters. A handler never sees
+Every mutation not declared `@effect(idempotent: true)`, and every edit, gets
+an optional `idempotencyKey: String` argument, 1 to 255 characters. A handler never sees
 it. A call with a key claims it in an insert into the `idempotency_key` table,
 inside the operation's own transaction, and the result is written to that row
 before the transaction commits. So a call is remembered exactly when its
 writes are kept: a call that fails, refuses its input or returns a declared
 error leaves nothing, and its retry runs again. A repeat by the same user, in
 the same tenant, with the same key, operation and arguments, runs nothing
-and returns the remembered result. The same key with other arguments or on
-another operation is `badInput`. Two calls with the same key at once: one
+and returns the remembered result. The same key with other arguments (an
+edit's `expectedVersion` included) or on another operation is `badInput`. Two calls with the same key at once: one
 runs, the other waits for it and then repeats it, or runs itself if the first
 wasn't remembered. That wait relies on the `READ COMMITTED` isolation level,
 which is Postgres's default; don't change it for the service's login. The
@@ -452,24 +558,26 @@ that hasn't been checked. It rejects with:
 - `TenantWallError` (from pg-tenant-guard): the tenant wall has a gap, or the
   login is too privileged.
 - `StartupCheckError`: the check couldn't vouch for the database. `reason` is
-  one of `connection_not_named`, `connection_failed`, `pool_failed`,
-  `timed_out`, `different_login`, `different_database` and
-  `key_table_unusable`. The last means a mutation takes `idempotencyKey` and
-  the table is missing, differs from `IDEMPOTENCY_KEY_TABLE_SQL`, or the
-  login lacks `SELECT`, `INSERT` or `UPDATE` on it.
+  one of:
+  - `pool_failed`: `sql` couldn't connect or broke, or a query of the check
+    failed on it.
+  - `timed_out`: the check didn't finish in time.
+  - `key_table_unusable`: a mutation takes `idempotencyKey`, and the key table
+    is missing, differs from `IDEMPOTENCY_KEY_TABLE_SQL`, or the login lacks
+    `SELECT`, `INSERT` or `UPDATE` on it.
+  - `run_table_unusable`: the service has a mutation, and `operation_run` is
+    missing, differs from `OPERATION_RUN_TABLE_SQL`, or the login lacks
+    `INSERT` on it or has any other right on it.
+  - `version_unreadable`: an operation edits an entity whose table is missing,
+    or the login can't read its `id` and `version` and lock its rows.
 
 The whole check has 30 seconds and writes nothing.
 
-By default the wall check runs on `sql`. Behind a connection pooler that
-moves a client between sessions, name another connection with
-`wallCheck: { connectionUrl }`: a direct URL for the same login and database.
-The check runs on that one connection, and the runner then proves that `sql`
-reaches the same live database by holding an advisory lock on the named
-connection and trying it from `sql`. It also requires both to have the same
-`session_user`. If you pass a `wallCheck` property at all, it must name a
-connection: an undefined URL (such as from a missing environment variable)
-refuses the start as `connection_not_named`, rather than falling back to
-`sql`. Leave the property out to check on `sql`.
+It runs on `sql`, the pool that handlers use. `sql` must be made from the
+service's one database address, and that address must go straight to the
+database, not through a pooler. Through a pooler the check could see one
+database or login and a handler another. The runner can't tell and doesn't
+check, so whoever makes the pool must.
 
 ## What is logged for an internal outcome
 
@@ -492,12 +600,12 @@ form is left out.
 ## Describing a service for tools
 
 `describeService(definition)` takes the same `name`, `schema` and
-`entitySpecs` (and optional `documents`) as `createCommandRunner`, with no
-database and no handlers. It returns a `ServiceDescription`:
-the schema as served (framework declarations added, `idempotencyKey` added to
-each mutation that takes one), the roles, the scopes, and each operation's
-name, kind, description, roles, scope, effect, `idempotent`, `responseDocument`
-and `responseShape`. Use it in build tools that generate REST routes, MCP
+`entitySpecs` as `createCommandRunner`, with no database and no handlers. It
+returns a `ServiceDescription`: the schema as served (framework declarations
+added, and `expectedVersion` and `idempotencyKey` added to each mutation that
+takes one), the roles (each with `chat`, whether it counts without the admin
+scope), the scopes, and each operation's name, kind, description, roles, scope,
+effect, `idempotent`, `responseDocument` and `responseShape`. Use it in build tools that generate REST routes, MCP
 tools, admin pages or clients.
 
 It also says what the operations are about:
@@ -509,7 +617,9 @@ It also says what the operations are about:
   property, value, lifecycle, state or transition it and its fields or values
   refer to.
 - On each operation, what its `@spec` says it `creates`, `performs`, `changes`
-  and `removes`, and what each of its `arguments` refers to.
+  and `removes`, what each of its `arguments` refers to and whose ID it takes,
+  the record or records it acts on (`actsOn`, `actsOnSeveral`) and, for an
+  edit, its `versionArgument`.
 
 The runner doesn't fill labels in. Whoever does treats a filled label as plain
 text, keeps one whose `sensitivity` isn't `none` out of logs and errors, and
@@ -561,17 +671,21 @@ console.log(service.entities[0].label);
   refused (`entity_reference_unknown`).
 - **Every object type needs a `@spec`.** One that doesn't say whether it is an
   entity or a value type is refused (`object_type_without_spec`), and so is an
-  entity field its spec doesn't list.
+  entity field its spec doesn't list, other than `id` and `version: Int!`.
 - **Fields the result holds can't take arguments**, and unions and interfaces
   are allowed only as the payload's declared errors.
 - **Keys never expire.** Rows of `idempotency_key` are never removed. Each keeps
   a copy of the result, personal properties included, and a SHA-256 hash of
   the arguments. Someone who can read the table can test guesses against that
-  hash. Plan the table's access and cleanup yourself.
+  hash. Plan the table's access and cleanup yourself. Rows of `operation_run`
+  are never removed either.
+- **No record history.** `operation_run` says who ran what, not what a record
+  held before or after.
 - **No column transforms.** Give it a pool without postgres.js's `transform`
   option (such as `postgres.camel`): pg-tenant-guard then refuses every call.
 - **It doesn't set up databases.** The deployment setup runs
-  `IDEMPOTENCY_KEY_TABLE_SQL` and the grants.
+  `IDEMPOTENCY_KEY_TABLE_SQL`, `OPERATION_RUN_TABLE_SQL` and the grants. The
+  service makes its own tables, version triggers and shared table policies.
 - **It doesn't authenticate.** It trusts the `Caller` it is given, and checks
   only its form. A request whose tenant the token check can't settle never
   becomes a `Caller`: the token check refuses it as `badInput`. An empty

@@ -7,7 +7,7 @@ import type { ServiceDefinition } from '../../src/index.ts';
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
 
 /** The definition of the fixture service in `test/fixtures/<name>`. */
-export function fixtureDefinition(name: 'notes' | 'room-booking' | 'media-wishlist'): ServiceDefinition {
+export function fixtureDefinition(name: 'notes' | 'room-booking' | 'media-wishlist' | 'workshop'): ServiceDefinition {
   const folder = path.join(FIXTURES, name);
   const entities = path.join(folder, 'entities');
   return {
@@ -19,14 +19,14 @@ export function fixtureDefinition(name: 'notes' | 'room-booking' | 'media-wishli
 
 /**
  * A definition around a few declarations, for a test about a schema: it adds
- * the `Role` enum (`MEMBER`, `ADMIN`). `entities` gives each entity's
+ * the `Role` enum (`MEMBER`, marked for chat, and `ADMIN`). `entities` gives each entity's
  * property names; every one of them has the sensitivity `none`, and the first
  * is the entity's label.
  */
 export function definitionOf(schema: string, entities: { readonly [entity: string]: readonly string[] } = {}): ServiceDefinition {
   return {
     name: 'test-service',
-    schema: `enum Role { MEMBER ADMIN }\n${schema}`,
+    schema: `enum Role { MEMBER @chat ADMIN }\n${schema}`,
     entitySpecs: Object.entries(entities).map(([entity, properties]) => entitySpec(entity, Object.fromEntries(properties.map((p) => [p, undefined])))),
   };
 }

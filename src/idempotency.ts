@@ -1,4 +1,4 @@
-// Idempotency keys. Every mutation not declared idempotent takes an optional
+// Idempotency keys. Every mutation not declared idempotent, and every edit, takes an optional
 // `idempotencyKey` argument, so it travels like any other argument on every
 // surface. A keyed call first claims its key with an insert into the key
 // table, in the operation's own transaction: a concurrent call with the same
@@ -9,6 +9,7 @@
 // READ COMMITTED, Postgres's default.
 import { createHash } from 'node:crypto';
 import type { Sql, TransactionSql } from 'postgres';
+import { findTable } from './catalog.ts';
 import type { JsonValue } from './types.ts';
 
 export const IDEMPOTENCY_KEY = 'idempotencyKey';
@@ -33,10 +34,11 @@ export const MAX_KEY_LENGTH = 255;
  * Rows are never removed. Each keeps a copy of the result it
  * remembers, personal properties included. Of the arguments it keeps
  * only a SHA-256 hash, taken over the tenant, the user, the key, the
- * operation and the arguments together, and never the arguments
- * themselves. The hash is not a copy, but someone who can read the
- * row can test a guess at the arguments against it. The columns are
- * the runner's own; don't read them.
+ * operation and the arguments together, an edit's `expectedVersion`
+ * included, and never the arguments themselves. The hash is not a
+ * copy, but someone who can read the row can test a guess at the
+ * arguments against it. The columns are the runner's own; don't read
+ * them.
  */
 export const IDEMPOTENCY_KEY_TABLE_SQL: string = `
 CREATE TABLE idempotency_key (
@@ -58,42 +60,16 @@ CREATE POLICY tenant_wall ON idempotency_key AS RESTRICTIVE
 CREATE POLICY every_row_inside ON idempotency_key USING (true);
 `;
 
-// Every column above, as `keyTableProblem` reads them back from the catalog.
+// Every column above, as `findTable` reads them back from the catalog.
 const COLUMNS = 'hash text true, key text true, result text false, tenant_id uuid true, user_id uuid true';
 const PRIMARY_KEY = 'tenant_id, user_id, key';
 
-/**
- * Why a keyed call couldn't be remembered with this login, or undefined when
- * it can. It looks at the table an unqualified `idempotency_key` means when
- * the search path is `schemas`, and reads only the catalog.
- */
+/** Why a keyed call couldn't be remembered with this login, or undefined when it can. Reads only the catalog. */
 export async function keyTableProblem(sql: Sql, schemas: readonly string[]): Promise<string | undefined> {
-  // Every value comes back as text under a one-word name, so a pool's own parsers and name transforms don't matter.
-  const [found] = await sql`
-    select
-      (select string_agg(a.attname || ' ' || pg_catalog.format_type(a.atttypid, a.atttypmod) || ' ' || a.attnotnull::text, ', ' order by a.attname::text collate "C")
-         from pg_catalog.pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped) as columns,
-      (select string_agg(a.attname, ', ' order by k.position)
-         from pg_catalog.pg_constraint p
-         cross join lateral unnest(p.conkey) with ordinality k(attnum, position)
-         join pg_catalog.pg_attribute a on a.attrelid = p.conrelid and a.attnum = k.attnum
-        where p.conrelid = c.oid and p.contype = 'p') as key,
-      (c.relkind in ('r', 'p') and c.relrowsecurity and c.relforcerowsecurity
-         and exists (select from pg_catalog.pg_policy p
-                      where p.polrelid = c.oid and p.polpermissive and p.polcmd = '*' and p.polroles = '{0}'
-                        and pg_catalog.pg_get_expr(p.polqual, p.polrelid) = 'true'))::text as open,
-      (pg_catalog.has_table_privilege(c.oid, 'SELECT') and pg_catalog.has_table_privilege(c.oid, 'INSERT')
-         and pg_catalog.has_table_privilege(c.oid, 'UPDATE'))::text as granted
-    from json_array_elements_text(${JSON.stringify(schemas)}::text::json) with ordinality s(name, position)
-    join pg_catalog.pg_namespace n on n.nspname = s.name and pg_catalog.has_schema_privilege(n.oid, 'USAGE')
-    join pg_catalog.pg_class c on c.relnamespace = n.oid and c.relname = 'idempotency_key'
-    order by s.position
-    limit 1`;
-  if (!found) return `the login can use no idempotency_key table in ${schemas.join(', ')}`;
-  if (found['columns'] !== COLUMNS || found['key'] !== PRIMARY_KEY || found['open'] !== 'true') {
-    return 'the idempotency_key table is not as IDEMPOTENCY_KEY_TABLE_SQL makes it';
-  }
-  if (found['granted'] !== 'true') return 'the login lacks SELECT, INSERT or UPDATE on the idempotency_key table';
+  const table = await findTable(sql, schemas, 'idempotency_key');
+  if (!table) return `the login can use no idempotency_key table in ${schemas.join(', ')}`;
+  if (table.columns !== COLUMNS || table.key !== PRIMARY_KEY || !table.open) return 'the idempotency_key table is not as IDEMPOTENCY_KEY_TABLE_SQL makes it';
+  if (!['SELECT', 'INSERT', 'UPDATE'].every((right) => table.rights.has(right))) return 'the login lacks SELECT, INSERT or UPDATE on the idempotency_key table';
   return undefined;
 }
 
@@ -113,7 +89,7 @@ function canonicalJson(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
 }
 
-/** Describes a keyed call. `args` are the ones the handler would get, where every value is already in its normal form. */
+/** Describes a keyed call. `args` are the ones the handler would get and an edit's version, where every value is already in its normal form. */
 export function keyedCall(tenantId: string, userId: string, key: string, operation: string, args: Record<string, unknown>): KeyedCall {
   const hash = createHash('sha256')
     .update(canonicalJson([tenantId, userId, key, operation, args]))

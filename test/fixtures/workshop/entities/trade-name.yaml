@@ -1,0 +1,13 @@
+format: https://github.com/clarabstract/spec-component/blob/v0.7/references/entity-spec-format.md
+entity: trade-name
+description: One brand of tools, which every workshop reads.
+belongs-to: every-tenant
+written-by:
+  add: everyone
+  change: [EDITOR]
+  remove: nobody
+label: "{properties.name}"
+properties:
+  name:
+    type: short-text
+    required: true

@@ -17,6 +17,7 @@ import {
   type DefinitionNode,
   type DirectiveNode,
   type DocumentNode,
+  type EnumValueDefinitionNode,
   type GraphQLArgument,
   type GraphQLEnumType,
   type GraphQLField,
@@ -28,24 +29,41 @@ import {
   type ObjectTypeDefinitionNode,
   type ObjectTypeExtensionNode,
 } from 'graphql';
-import { FRAMEWORK_DECLARATIONS } from './framework.ts';
+import type { EntitySpecs } from './entity-specs.ts';
+import { FRAMEWORK_DECLARATIONS, RUNNER_DECLARATIONS } from './framework.ts';
 import { IDEMPOTENCY_KEY, MAX_KEY_LENGTH } from './idempotency.ts';
+import { VERSION_ARGUMENT } from './names.ts';
 import { report, type Problems } from './problems.ts';
+import { readRecords } from './record-references.ts';
 import { applyScalarRules } from './scalars.ts';
+import type { OperationDescription } from './types.ts';
 
 /** The argument names the framework adds to operations itself, so a schema may not use them. */
-const RESERVED_ARGUMENT_NAMES: readonly string[] = [IDEMPOTENCY_KEY, 'tenant'];
+const RESERVED_ARGUMENT_NAMES: readonly string[] = [IDEMPOTENCY_KEY, VERSION_ARGUMENT, 'tenant'];
 
-const KEY_ARGUMENT: InputValueDefinitionNode = (() => {
-  const document = parse(
-    `type T { f(
-      "Optional, 1 to ${MAX_KEY_LENGTH} characters. A repeat of this call with the same key, by the same user in the same tenant and with the same arguments, runs nothing and returns the first call's result. The same key with other arguments, or on another operation, is refused."
-      ${IDEMPOTENCY_KEY}: String
-    ): Int }`,
-    { noLocation: true },
-  );
+/** An argument the runner adds, from its text. */
+function argument(text: string): InputValueDefinitionNode {
+  const document = parse(`type T { f(${text}): Int }`, { noLocation: true });
   return (document.definitions[0] as ObjectTypeDefinitionNode).fields![0]!.arguments![0]!;
-})();
+}
+
+const KEY_ARGUMENT = argument(`
+  "Optional, 1 to ${MAX_KEY_LENGTH} characters. A repeat of this call with the same key, by the same user in the same tenant and with the same arguments, runs nothing and returns the first call's result. The same key with other arguments, or on another operation, is refused."
+  ${IDEMPOTENCY_KEY}: String`);
+
+const ONE_VERSION_ARGUMENT = argument(`
+  "The record's version as it was last read. If the record has changed since, nothing is changed and the call is refused as outdated."
+  ${VERSION_ARGUMENT}: Int!`);
+
+const SEVERAL_VERSIONS_ARGUMENT = argument(`
+  "The version of each record as it was last read: one entry for each record this changes, in any order. If any of them has changed since, nothing is changed and the call is refused as outdated."
+  ${VERSION_ARGUMENT}: [RecordVersion!]!`);
+
+/** The record or records an operation acts on, as `OperationDescription` gives them. */
+export interface OperationRecords extends Pick<OperationDescription, 'actsOn' | 'actsOnSeveral'> {
+  /** Whether it is an edit of them. */
+  readonly edit: boolean;
+}
 
 export interface Operation {
   readonly name: string;
@@ -55,8 +73,9 @@ export interface Operation {
   readonly roles: readonly string[];
   readonly effect: 'WRITE' | 'DESTRUCTIVE' | null;
   readonly idempotent: boolean;
-  /** Whether it takes an `idempotencyKey`. */
-  readonly keyed: boolean;
+  readonly records: OperationRecords;
+  /** The names of the arguments the runner added: `idempotencyKey` and `expectedVersion`. */
+  readonly added: ReadonlySet<string>;
   readonly field: GraphQLField<unknown, unknown>;
 }
 
@@ -67,6 +86,9 @@ export interface ServiceSchema {
   /** Queries, then mutations, each in schema order. */
   readonly operations: readonly Operation[];
 }
+
+/** An operation's arguments without the ones the runner added. */
+export const ownArguments = ({ field, added }: Pick<Operation, 'field' | 'added'>): readonly GraphQLArgument[] => field.args.filter((arg) => !added.has(arg.name));
 
 /** The arguments of a field's `@name`, or undefined when it has none. `buildServiceSchema` has checked them. */
 function directiveOn<T>(schema: GraphQLSchema, name: string, field: GraphQLField<unknown, unknown>): T | undefined {
@@ -89,7 +111,7 @@ export function specPathOf(
  * Builds the schema as served, and reports every `schema_invalid` problem. No
  * schema comes back when there is one: nothing further can be said of it.
  */
-export function buildServiceSchema(text: unknown, problems: Problems): ServiceSchema | undefined {
+export function buildServiceSchema(text: unknown, specs: EntitySpecs, problems: Problems): ServiceSchema | undefined {
   const invalid = (error: unknown) => {
     const { message, locations } = error as { message?: unknown; locations?: readonly { line: number; column: number }[] };
     const at = locations?.[0];
@@ -105,7 +127,7 @@ export function buildServiceSchema(text: unknown, problems: Problems): ServiceSc
   let schema: GraphQLSchema;
   try {
     document = parse(new Source(text, 'schema'));
-    const framework = parse(new Source(FRAMEWORK_DECLARATIONS, 'framework declarations'));
+    const framework = parse(new Source(`${FRAMEWORK_DECLARATIONS}${RUNNER_DECLARATIONS}`, 'framework declarations'));
     const extended = frameworkExtensions(framework, document);
     if (extended.length > 0) {
       for (const name of extended) report(problems, 'schema_invalid', 'schema', `it extends ${name}, which the framework declares`);
@@ -131,14 +153,25 @@ export function buildServiceSchema(text: unknown, problems: Problems): ServiceSc
   if (problems.length > before || !isEnumType(role)) return undefined;
 
   const mutation = schema.getMutationType();
-  const keyed = new Set<string>();
+  // Worked out before the runner's own arguments are there, which depend on it.
+  const records = {
+    query: recordsOf(schema, specs, 'query', schema.getQueryType()),
+    mutation: recordsOf(schema, specs, 'mutation', mutation),
+  };
+  const added = new Map<string, readonly InputValueDefinitionNode[]>();
   for (const field of Object.values(mutation?.getFields() ?? {})) {
+    const { edit, actsOn } = records.mutation.get(field.name)!;
     const idempotent = directiveOn<{ idempotent?: boolean }>(schema, 'effect', field)?.idempotent === true;
-    if (!idempotent && !field.args.some((arg) => arg.name === IDEMPOTENCY_KEY)) keyed.add(field.name);
+    const wanted = [...(edit ? [actsOn ? ONE_VERSION_ARGUMENT : SEVERAL_VERSIONS_ARGUMENT] : []), ...(edit || !idempotent ? [KEY_ARGUMENT] : [])];
+    // One the schema declares itself is reported.
+    added.set(
+      field.name,
+      wanted.filter((node) => !field.args.some((arg) => arg.name === node.name.value)),
+    );
   }
-  if (mutation && keyed.size > 0) schema = buildASTSchema(withKeyArguments(merged, mutation.name, keyed), { assumeValid: true });
+  if (mutation && [...added.values()].some((nodes) => nodes.length > 0)) schema = buildASTSchema(withArguments(merged, mutation.name, added), { assumeValid: true });
   applyScalarRules(schema);
-  return { schema, document, operations: readOperations(schema, keyed) };
+  return { schema, document, operations: readOperations(schema, records, added) };
 }
 
 /** The framework's types that `document` extends. An extension could change what the runner relies on, such as `Effect`'s values. */
@@ -164,16 +197,23 @@ function checkDirectiveValues(schema: GraphQLSchema, document: DocumentNode, inv
   });
 }
 
-/** `document` with the key argument added to each field of the mutation type named in `keyed`. */
-function withKeyArguments(document: DocumentNode, mutationType: string, keyed: ReadonlySet<string>): DocumentNode {
-  const addKey = (node: ObjectTypeDefinitionNode | ObjectTypeExtensionNode) =>
-    node.name.value !== mutationType
-      ? undefined
-      : { ...node, fields: node.fields?.map((f) => (keyed.has(f.name.value) ? { ...f, arguments: [...(f.arguments ?? []), KEY_ARGUMENT] } : f)) };
-  return visit(document, { ObjectTypeDefinition: addKey, ObjectTypeExtension: addKey });
+/** What the schema says of the records each operation on `root` acts on, by the operation's name. */
+function recordsOf(schema: GraphQLSchema, specs: EntitySpecs, kind: Operation['kind'], root: GraphQLObjectType | null | undefined): ReadonlyMap<string, OperationRecords> {
+  return new Map(Object.values(root?.getFields() ?? {}).map((field) => [field.name, readRecords(schema, specs, kind, field)]));
 }
 
-function readOperations(schema: GraphQLSchema, keyed: ReadonlySet<string>): Operation[] {
+/** `document` with the arguments `added` gives for each field of the mutation type, after its own. */
+function withArguments(document: DocumentNode, mutationType: string, added: ReadonlyMap<string, readonly InputValueDefinitionNode[]>): DocumentNode {
+  const add = (node: ObjectTypeDefinitionNode | ObjectTypeExtensionNode) =>
+    node.name.value !== mutationType ? undefined : { ...node, fields: node.fields?.map((f) => ({ ...f, arguments: [...(f.arguments ?? []), ...(added.get(f.name.value) ?? [])] })) };
+  return visit(document, { ObjectTypeDefinition: add, ObjectTypeExtension: add });
+}
+
+function readOperations(
+  schema: GraphQLSchema,
+  records: { readonly [K in Operation['kind']]: ReadonlyMap<string, OperationRecords> },
+  added: ReadonlyMap<string, readonly InputValueDefinitionNode[]>,
+): Operation[] {
   const read = (kind: Operation['kind'], root: GraphQLObjectType | null | undefined): Operation[] =>
     Object.values(root?.getFields() ?? {}).map((field) => {
       const effect = kind === 'mutation' ? directiveOn<{ kind: 'WRITE' | 'DESTRUCTIVE'; idempotent: boolean }>(schema, 'effect', field) : undefined;
@@ -184,7 +224,8 @@ function readOperations(schema: GraphQLSchema, keyed: ReadonlySet<string>): Oper
         roles: [...new Set(directiveOn<{ roles: string[] }>(schema, 'allow', field)?.roles ?? [])],
         effect: effect?.kind ?? null,
         idempotent: effect?.idempotent ?? false,
-        keyed: kind === 'mutation' && keyed.has(field.name),
+        records: records[kind].get(field.name)!,
+        added: new Set(kind === 'mutation' ? added.get(field.name)!.map((node) => node.name.value) : []),
         field,
       };
     });
@@ -196,6 +237,9 @@ export function checkOperations({ schema, operations }: ServiceSchema, problems:
   for (const name of Object.keys(schema.getSubscriptionType()?.getFields() ?? {})) {
     report(problems, 'subscription_declared', name, 'subscriptions are not supported');
   }
+  if (declaredRoles(schema).some((role) => role.name === 'SCRIPT' && role.marked)) {
+    report(problems, 'script_marked_for_chat', 'Role.SCRIPT', 'the role scripts run with cannot be marked with @chat');
+  }
   const queries = new Set(operations.filter((op) => op.kind === 'query').map((op) => op.name));
   for (const op of operations) {
     if (op.kind === 'mutation' && queries.has(op.name)) {
@@ -206,8 +250,8 @@ export function checkOperations({ schema, operations }: ServiceSchema, problems:
     if (op.kind === 'mutation' && !hasEffect) report(problems, 'effect_missing', op.name, 'it is a mutation with no @effect');
     if (op.kind === 'query' && hasEffect) report(problems, 'effect_on_query', op.name, 'it is a query, so it cannot have an @effect');
     for (const arg of op.field.args) {
-      // The key the runner itself added is the one allowed use of a reserved name.
-      if (!RESERVED_ARGUMENT_NAMES.includes(arg.name) || (arg.name === IDEMPOTENCY_KEY && op.keyed)) continue;
+      // An argument the runner itself added is the one allowed use of a reserved name.
+      if (!RESERVED_ARGUMENT_NAMES.includes(arg.name) || op.added.has(arg.name)) continue;
       report(problems, 'argument_name_reserved', `${op.name}.${arg.name}`, `the framework reserves the argument name ${arg.name}`);
     }
   }
@@ -234,8 +278,17 @@ export function isRootType(schema: GraphQLSchema, type: unknown): boolean {
   return type === schema.getQueryType() || type === schema.getMutationType();
 }
 
+/** One value of the schema's `Role` enum. */
+export interface DeclaredRole {
+  readonly name: string;
+  readonly description: string | null;
+  /** Whether it has `@chat`. */
+  readonly marked: boolean;
+}
+
 /** The values of the schema's `Role` enum, in order. */
-export function declaredRoles(schema: GraphQLSchema): { name: string; description: string | null }[] {
+export function declaredRoles(schema: GraphQLSchema): DeclaredRole[] {
   const role = schema.getType('Role');
-  return isEnumType(role) ? role.getValues().map((v) => ({ name: v.name, description: v.description ?? null })) : [];
+  const marked = (node: EnumValueDefinitionNode) => getDirectiveValues(schema.getDirective('chat')!, node) !== undefined;
+  return isEnumType(role) ? role.getValues().map((v) => ({ name: v.name, description: v.description ?? null, marked: marked(v.astNode!) })) : [];
 }

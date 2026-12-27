@@ -27,18 +27,21 @@ export type Surface =
  *   framework's `NotFound`, or it returns one nullable entity and
  *   its handler gave null.
  * - `declaredError`: the first of its declared errors is any other.
- * - `badInput`: the document or an argument was refused, or the
- *   token check couldn't settle on a tenant, such as when the token
- *   lists several and marks no default, and the request names none.
+ * - `badInput`: the document or an argument was refused, the
+ *   response would be over `RESPONSE_LIMITS`, or the token check
+ *   couldn't settle on a tenant, such as when the token lists
+ *   several and marks no default, and the request names none.
  *   So is a request that names a tenant by a malformed ID, or a tool
  *   call whose argument and header name different tenants.
  * - `unauthenticated`: the request has no valid token. Only a
  *   surface's token check finds this; `execute` never gives it.
  * - `missingScope`: the token lacks the scope the operation needs.
- * - `notAllowed`: the caller holds none of the roles it allows, or
- *   the token check refused the tenant: the token lists none,
- *   doesn't list the one the request names by a well-formed ID, or
- *   marks a default it doesn't list.
+ * - `notAllowed`: none of the caller's roles that count is one the
+ *   operation allows, or the token check refused the tenant: the
+ *   token lists none, doesn't list the one the request names by a
+ *   well-formed ID, or marks a default it doesn't list.
+ * - `outdated`: an edit was based on a version of a record that
+ *   isn't its version now.
  * - `internal`: anything else went wrong.
  *
  * `missingScope` and `notAllowed` are both "not allowed" to a
@@ -53,6 +56,7 @@ export type Outcome =
   | 'unauthenticated'
   | 'missingScope'
   | 'notAllowed'
+  | 'outdated'
   | 'internal';
 
 /**
@@ -78,9 +82,9 @@ export interface Caller {
    * leaves out any entry that isn't a string, and never converts one
    * to a string. It passes every string on unchanged, whatever it
    * looks like. When the token gives the roles as anything but a
-   * list, it gives an empty list here. The runner drops a name the
-   * schema's `Role` enum doesn't declare, by exact name, before the
-   * roles are used for anything, and that never fails the call.
+   * list, it gives an empty list here. It leaves none out for a scope
+   * the token lacks: the runner alone works out which of them count,
+   * as `countedRoles` says.
    */
   readonly roles: readonly string[];
   /**
@@ -94,7 +98,8 @@ export interface Caller {
 /** What a handler is called with. */
 export interface HandlerContext<Args = Record<string, unknown>> {
   /**
-   * The operation's arguments, without `idempotencyKey`. One the
+   * The operation's arguments, without `idempotencyKey` and
+   * `expectedVersion`. One the
    * caller left out, with no default, is absent. Values are as the
    * schema's types give them, with these forms:
    *
@@ -146,7 +151,7 @@ export interface HandlerContext<Args = Record<string, unknown>> {
      * table.
      */
     readonly tenantId: string;
-    /** Only roles the schema declares, each once. */
+    /** Only the roles that count, as `countedRoles` gives them. */
     readonly roles: readonly string[];
   };
 }
@@ -201,9 +206,51 @@ export interface ServiceDefinition {
    * framework's declarations: the runner adds those. It is written
    * in this format, which defines `Role`, `@allow`, `@effect`,
    * `@spec`, payloads, pages and links:
-   * https://github.com/clarabstract/spec-component/blob/v0.5/references/operation-spec-format.md
+   * https://github.com/clarabstract/spec-component/blob/v0.7/references/operation-spec-format.md
    * The declarations, with `Error` and `NotFound`, are:
-   * https://github.com/clarabstract/spec-component/blob/v0.5/references/framework-declarations.graphql
+   * https://github.com/clarabstract/spec-component/blob/v0.7/references/framework-declarations.graphql
+   *
+   * The runner adds these to them:
+   *
+   * ```graphql
+   * directive @chat on ENUM_VALUE
+   * directive @notNewValue on
+   *   | ARGUMENT_DEFINITION
+   *   | INPUT_FIELD_DEFINITION
+   *
+   * input RecordVersion {
+   *   id: ID!
+   *   version: Int!
+   * }
+   * ```
+   *
+   * - `@chat`, on a value of the `Role` enum, marks that role for
+   *   chat: it counts for a caller without the service's admin scope,
+   *   as `countedRoles` says. This is the only way to mark one. A
+   *   role without it isn't marked, no option, environment value or
+   *   call changes that, and it is fixed once the service has
+   *   started. On `CHAT` it changes nothing, and `SCRIPT` can't have
+   *   it. On a value of any other enum it means nothing.
+   * - `@notNewValue`, on an argument or input field, says that it
+   *   isn't the new value of a property of a record the operation
+   *   acts on, such as an amount to add to a stock. It may go with a
+   *   reference to anything but a property of that record's entity.
+   *   `edit_argument_unclear` says where one needs it. On a value of
+   *   type `ID` it also says that the handler doesn't change the
+   *   record it names.
+   * - `RecordVersion` is one record's ID and the version of it that
+   *   an edit of several records was based on.
+   *
+   * An operation that edits records needs each one's version. So
+   * each object type for that entity has a field `version: Int!`,
+   * which the handler returns like any other, and which isn't in the
+   * entity's spec, as `id` isn't. Its table is named as the entity's
+   * key in snake_case, found as a handler's unqualified name is, with
+   * the record's ID in a column `id` of type `uuid` and its version
+   * in a column `version` of type `integer`. The version is 1 at
+   * first and goes up whenever anything stored in the row changes,
+   * whoever changes it. The database counts it: neither the runner
+   * nor a handler ever sets it.
    *
    * Where that format says the framework adds a page-size default,
    * this runner doesn't: the handler sets it, as `Handler` says.
@@ -217,16 +264,21 @@ export interface ServiceDefinition {
    * The text of each of the service's entity spec files, in this
    * format, which defines the sensitivity levels and the `label`
    * every entity has:
-   * https://github.com/clarabstract/spec-component/blob/v0.5/references/entity-spec-format.md
+   * https://github.com/clarabstract/spec-component/blob/v0.7/references/entity-spec-format.md
+   *
+   * An entity whose spec has `belongs-to: every-tenant` is shared:
+   * its records belong to no tenant, and every tenant reads them.
+   * Its `written-by` says who may `add` one, `change` one and
+   * `remove` one. Its table is named as the entity's key in
+   * snake_case, found as a handler's unqualified name is, has no
+   * `tenant_id`, and has the policies pg-tenant-guard's
+   * `SharedTable` gives for those roles: `nobody` is no role, and
+   * `everyone` is its `'everyone'`. The runner tells the startup
+   * check about each such table, so a service whose tables don't
+   * match its specs doesn't start. Every other table without a
+   * `tenant_id` is read-only to the service.
    */
   readonly entitySpecs: readonly string[];
-  /**
-   * Documents to register, by name, such as those the service's
-   * clients send. Each is checked as `execute` would check it, so
-   * a service whose schema no longer fits one doesn't start.
-   * Registering gives no other way to run it. Default: none.
-   */
-  readonly documents?: { readonly [name: string]: string };
 }
 
 /**
@@ -270,19 +322,24 @@ export interface OperationDescription {
   readonly description: string | null;
   /** The roles `@allow` names, at least one. */
   readonly roles: readonly string[];
-  /** The scope it needs: the service's read or write scope. */
+  /**
+   * The scope it needs: the service's read or write scope, never its
+   * admin scope.
+   */
   readonly scope: string;
   /** `@effect`'s `kind`, or `null` for a query. */
   readonly effect: 'WRITE' | 'DESTRUCTIVE' | null;
   /**
    * `@effect`'s `idempotent`, or `false` for a query. A mutation
-   * where it is `false` takes `idempotencyKey`.
+   * where it is `false` takes `idempotencyKey`, and so does every
+   * edit, whatever it is here.
    */
   readonly idempotent: boolean;
   /**
    * The text of the generated document that every surface but
    * GraphQL runs. It holds one operation, named as this one, with a
-   * variable for each argument, `idempotencyKey` included. The
+   * variable for each argument, `expectedVersion` and
+   * `idempotencyKey` included. The
    * variable has the argument's name and type, but is nullable
    * where the argument has a default. It selects what
    * `responseShape` describes, each link as `{ id }`.
@@ -306,15 +363,98 @@ export interface OperationDescription {
   /** The entities it `removes`, by key. */
   readonly removes: readonly string[];
   /**
-   * Its arguments in schema order, then `idempotencyKey` if it
-   * takes one, each with what its own `@spec` `path` refers to, or
-   * `null` when that is no `SpecItem`. Nothing is worked out from
-   * an argument's name or type, so this doesn't say which argument
-   * names the record the operation acts on.
+   * The one existing record it acts on, or `null` when the schema
+   * doesn't say. `idPath` is where the record's ID goes: an
+   * argument's name, then the name of each field below it, such as
+   * `['id']` or `['input', 'id']`.
+   *
+   * It is worked out from the values of type `ID!` among the
+   * arguments and, at any depth, the fields of an argument that is an
+   * input object. Nothing in a list is looked at. The entity is one
+   * of these: for a mutation, those its `performs`, `changes` and
+   * `removes` name, without any it also `creates`; for a query, the
+   * entity it returns directly, if it does.
+   *
+   * A value counts only when nothing on the way to it may be null:
+   * the argument, and each input object. It is marked when it refers
+   * to one of these entities itself, and not to a property, even a
+   * link to that entity. It is a bare `id` when it is named `id` and
+   * refers to nothing. The record's ID is:
+   *
+   * - the only marked value, when there is no bare `id`;
+   * - the only marked value named `id`, when several are marked and
+   *   there is no bare `id`;
+   * - the only bare `id`, when none is marked and there is only one
+   *   such entity.
+   *
+   * Otherwise this is `null`, such as for a merge of the records
+   * `from` and `to`. An author whose `id` is another entity's ID
+   * gives it a `@spec` `path` to that entity, and one whose operation
+   * has a bare `id` beside a marked value gives `id` the same `path`.
+   */
+  readonly actsOn: {
+    readonly entity: string;
+    readonly idPath: readonly [string, ...string[]];
+  } | null;
+  /**
+   * For a mutation that takes a list of the records it acts on, their
+   * entity and where their IDs go. `null` for any other operation, a
+   * query included, and whenever `actsOn` isn't `null`.
+   *
+   * It is worked out from two kinds of value among the arguments and,
+   * at any depth, the fields of input objects: one of type `[ID!]!`
+   * with no other list around it, and one of type `ID!` with exactly
+   * one list around it. A value counts only when nothing on the way
+   * to it may be null: the argument, each input object, the list and
+   * its items. It isn't `null` when exactly one of those
+   * values refers to one of the entities `actsOn` allows a mutation,
+   * and then `idPath` leads to that value, such as `['ids']`, or
+   * `['items', 'id']` where `items` is a list. As for `actsOn`, only
+   * a reference to the entity itself counts. A value's name never
+   * does: an author gives it a `@spec` `path` to the entity.
+   */
+  readonly actsOnSeveral: {
+    readonly entity: string;
+    readonly idPath: readonly [string, ...string[]];
+  } | null;
+  /**
+   * The name of the argument that takes the version an edit was based
+   * on, or `null` when the operation isn't an edit.
+   *
+   * An operation is an edit when it is a mutation with an `actsOn` or
+   * an `actsOnSeveral`, and at least one of its arguments, or a field
+   * at any depth inside one, in a list or not, refers to a property
+   * of that entity: that is the property's new value. A removal, or a
+   * transition that takes no new value, isn't one.
+   *
+   * A version is the record's `version` as the caller last read it.
+   * With `actsOn` the argument's type is `Int!`. With `actsOnSeveral`
+   * it is `[RecordVersion!]!`, one for each record, in any order.
+   */
+  readonly versionArgument: 'expectedVersion' | null;
+  /**
+   * Its arguments in schema order, then `expectedVersion` if it is an
+   * edit, then `idempotencyKey` if it takes one. Those two have
+   * `null` for both.
    */
   readonly arguments: readonly {
     readonly name: string;
+    /**
+     * What its own `@spec` `path` refers to, or `null` when that is
+     * no `SpecItem`. Nothing here is worked out from its name or
+     * type.
+     */
     readonly refersTo: SpecItem | null;
+    /**
+     * The key of the entity whose ID it takes, or a list of whose
+     * IDs, so that a page can offer that entity's records. It is
+     * `null` for an argument of any type but `ID` or a list of it.
+     * For one of those it is the entity it refers to; or the entity a
+     * link property it refers to links to; or, for the argument that
+     * `actsOn.idPath` names alone, that entity. An ID the schema ties
+     * to none of these has `null`, and nothing is guessed.
+     */
+    readonly takesIdOf: string | null;
   }[];
 }
 
@@ -378,7 +518,7 @@ export type LabelPart =
  * says. The runner neither looks up the values nor fills them in.
  * Whoever does follows the format, which says how a link, an empty
  * property and white space read:
- * https://github.com/clarabstract/spec-component/blob/v0.5/references/entity-spec-format.md#label
+ * https://github.com/clarabstract/spec-component/blob/v0.7/references/entity-spec-format.md#label
  *
  * A filled label is data. Whatever shows one treats it as plain
  * text, escaped for where it goes, and never as markup, a link
@@ -505,9 +645,11 @@ export interface EntityDescription {
  * such as a value type, a payload or an error that reports a rule.
  *
  * - An object or input type refers to what its `@spec` `path` names.
- *   So does each of its fields. A field of an entity type with no
- *   `path` refers to the property of its name in camelCase, and `id`
- *   refers to nothing.
+ *   So does each of its fields. An input type's field with no `path`
+ *   refers to nothing, whatever its type refers to. A field of an
+ *   entity's object type with no `path` refers to the property of its
+ *   name in camelCase. `id` refers to nothing, and neither does
+ *   `version` when the entity has no property of that name.
  * - An enum refers to the `one-of` property or the lifecycle its
  *   `path` names, and each of its values to the value or state of
  *   its name in SCREAMING_SNAKE.
@@ -520,6 +662,13 @@ export interface TypeDescription {
   readonly members: readonly {
     readonly name: string;
     readonly refersTo: SpecItem | null;
+    /**
+     * For a field of an input type, as for an operation's argument,
+     * but only from what it refers to: an input type can serve
+     * several operations, so `actsOn` isn't looked at. `null` for any
+     * other member.
+     */
+    readonly takesIdOf: string | null;
   }[];
 }
 
@@ -530,25 +679,37 @@ export interface ServiceDescription {
   readonly description: string | null;
   /**
    * The schema as served: the framework's declarations and each
-   * `idempotencyKey` argument added. It has no resolvers, so it
-   * can't run an operation.
+   * `expectedVersion` and `idempotencyKey` argument added. It has no
+   * resolvers, so it can't run an operation.
    */
   readonly schema: GraphQLSchema;
   /** The values of the schema's `Role` enum, in order. */
   readonly roles: readonly {
     readonly name: string;
     readonly description: string | null;
+    /**
+     * Whether it counts for a caller without the admin scope: `true`
+     * for `CHAT` and for each role the schema marks with `@chat`.
+     */
+    readonly chat: boolean;
   }[];
   /**
-   * `<name>:read`, which every query needs, and `<name>:write`,
-   * which every mutation needs. Neither implies the other, and no
-   * other form of either counts. Only the runner builds these names:
-   * a challenge, a discovery document or a setup takes them from
-   * here.
+   * `<name>:read`, which every query needs, `<name>:write`, which
+   * every mutation needs, and `<name>:admin`, which no operation
+   * needs. None implies another, and no other form of any counts.
+   * Only the runner builds these names: a challenge, a discovery
+   * document or a setup takes them from here.
+   *
+   * `admin` only decides which of a caller's roles count, as
+   * `countedRoles` says. It gives no role by itself, and it is never
+   * the scope a refusal names. Whoever takes the names from here
+   * keeps it out of what a chat client is told: a challenge and a
+   * discovery document never name it.
    */
   readonly scopes: {
     readonly read: string;
     readonly write: string;
+    readonly admin: string;
   };
   /** Queries, then mutations, each in schema order. */
   readonly operations: readonly OperationDescription[];
@@ -583,7 +744,10 @@ export interface ServiceDescription {
  * - `effect_missing`: a mutation has no `@effect`.
  * - `effect_on_query`: a query has one.
  * - `argument_name_reserved`: it has an argument named
- *   `idempotencyKey` or `tenant`. Object: `<operation>.<argument>`.
+ *   `idempotencyKey`, `expectedVersion` or `tenant`. Object:
+ *   `<operation>.<argument>`.
+ * - `script_marked_for_chat`: the schema marks the role `SCRIPT` with
+ *   `@chat`. Object: `Role.SCRIPT`.
  * - `default_value_invalid`: an argument's or input field's default
  *   isn't a wire form of its type. Object: `<operation>.<argument>`
  *   or `<input>.<field>`.
@@ -603,10 +767,8 @@ export interface ServiceDescription {
  *   type, or a union or interface holding one. Object:
  *   `<type>.<field>`.
  * - `response_document_too_large`: the generated document is over
- *   `DOCUMENT_LIMITS`.
- * - `document_refused`: `execute` would refuse a registered
- *   document at its step 1, whoever sent it, a malformed value
- *   written in it included. Object: its name.
+ *   one of `DOCUMENT_LIMITS`, which are never raised to fit a
+ *   service.
  * - `object_type_without_spec`: an object type has no `@spec` whose
  *   `path` is `entities.<entity>`, `value-types.<value-type>` or
  *   `<package>:value-types.<value-type>`, so whether it is an entity
@@ -620,12 +782,20 @@ export interface ServiceDescription {
  *   gives out, other than the label, isn't as the format has it: it
  *   is missing where the format requires it, has a value the format
  *   doesn't allow, names a lifecycle or state the spec doesn't
- *   have, or is a lifecycle not held by exactly one property.
+ *   have, or is a lifecycle not held by exactly one property. The
+ *   same goes for `belongs-to` and `written-by`, which are never
+ *   read leniently. `belongs-to` left out means `tenant`; any value
+ *   but `tenant`, `every-tenant`, `global` or `entities.<entity>`
+ *   is refused. `written-by` is refused on an entity that isn't
+ *   `every-tenant`, and on one that is when it is missing, lacks
+ *   `add`, `change` or `remove`, or one of them isn't a list of
+ *   roles, `nobody`, or for `add` `everyone`. A key written twice
+ *   is refused.
  *   The format's other rules between two such items aren't checked,
  *   such as that no transition leaves a final state, or that `values`
- *   goes only with `one-of`. Nor is what isn't given out. Object:
- *   `entities.<entity>`, or `entitySpecs[<index>]` when it names
- *   none.
+ *   goes only with `one-of`. Nor is anything else that isn't given
+ *   out. Object: `entities.<entity>`, or `entitySpecs[<index>]` when
+ *   it names none.
  * - `entity_spec_missing`: the schema's `@spec`, or a link in another
  *   entity's spec, refers to an entity with no entity spec given, so
  *   its sensitivity isn't known. Object: `entities.<entity>`.
@@ -661,12 +831,75 @@ export interface ServiceDescription {
  *   reference is, as `<operation>`, `<operation>.<argument>`,
  *   `<type>`, `<type>.<field>` or `<enum>.<VALUE>`.
  * - `entity_field_without_property`: a field of an entity type, other
- *   than `id`, is nothing its entity spec lists, so its sensitivity
- *   isn't known. A field with a `@spec` `path` must name a property
- *   or definition of that same entity that exists in its spec. One
- *   without must have the name of one of its properties, in
- *   camelCase. Not reported for an entity that `entity_spec_missing`
- *   or `entity_spec_invalid` already names. Object: `<type>.<field>`.
+ *   than `id` and a `version: Int!`, is nothing its entity spec
+ *   lists, so its sensitivity isn't known. A field with a `@spec`
+ *   `path` must name a property or definition of that same entity
+ *   that exists in its spec. One without must have the name of one of
+ *   its properties, in camelCase. Not reported for an entity that
+ *   `entity_spec_missing` or `entity_spec_invalid` already names.
+ *   Object: `<type>.<field>`.
+ * - `edit_record_unclear`: a mutation may change a record it is given
+ *   the ID of, but the schema leaves open which one. It is reported
+ *   for an entity when all of these hold: the operation `changes` one
+ *   of its properties, or takes a value that refers to one while not
+ *   saying it `creates` the entity; it takes a value that could be
+ *   the ID of one of its records, which is one of type `ID`, null
+ *   allowed or not and in a list or not, that refers to that entity
+ *   itself or to nothing; and neither its `actsOn` nor its
+ *   `actsOnSeveral` is that entity. So a mutation that takes several
+ *   records of one entity as separate arguments, not as one list, is
+ *   reported. So is every mutation that both `creates` an entity and
+ *   `changes` one of its properties, and takes an ID that could be
+ *   its record's: it could overwrite a record with no version.
+ *
+ *   It is also reported when its `actsOn` or `actsOnSeveral` is that
+ *   entity, it `changes` one of the entity's properties or is an edit
+ *   of it, and it takes another value of type `ID`, null allowed or
+ *   not and in a list or not, that refers to that entity itself: only
+ *   the record or list that `idPath` leads to has its version
+ *   compared. An ID of a record of that entity that the handler
+ *   doesn't change refers to a link property, or to nothing with
+ *   `@notNewValue`. Object: the operation's name.
+ * - `edit_argument_unclear`: a mutation whose `actsOn` or
+ *   `actsOnSeveral` is an entity `changes` one of that entity's
+ *   properties, or is an edit, and doesn't say what one of its
+ *   arguments is for. Each argument, and each field at any depth of
+ *   an argument that is an input object or a list of them, must be
+ *   one of three things: the ID or IDs that `idPath` leads to, one
+ *   that refers to a property of that entity, or one with
+ *   `@notNewValue`.
+ *   An input object that itself refers to a property of that entity
+ *   is that property's new value as a whole, and its fields aren't
+ *   asked. Any other input object isn't asked itself, whatever it
+ *   is marked with: only its fields are. A reference to anything
+ *   else, such as another entity, or a state of this one, doesn't
+ *   count, so such an argument needs `@notNewValue` or a `path` to
+ *   the property it sets. One that has `@notNewValue` and refers to
+ *   a property of that entity is reported too. An argument or field
+ *   refers to something only by its own `@spec` `path`, never
+ *   through its type. Object: `<operation>.<argument>` or
+ *   `<input>.<field>`.
+ * - `edit_without_version`: an operation is an edit of an entity, and
+ *   an object type for that entity has no `version: Int!`, or the
+ *   entity's spec has a property named `version`. Object: the type's
+ *   name.
+ *
+ *   None of these three is reported for an operation or an entity
+ *   that `entity_reference_unknown`, `entity_spec_missing` or
+ *   `entity_spec_invalid` already names.
+ * - `shared_role_unknown`: a shared entity's spec names a role that
+ *   the schema's `Role` enum doesn't have. Object:
+ *   `entities.<entity>`.
+ * - `shared_role_not_allowed`: a mutation allows a role that a shared
+ *   entity's spec doesn't let do what the operation does: add one,
+ *   for an entity it `creates`; change one, for an entity it is an
+ *   edit of, or whose property it `changes` or transition it
+ *   `performs`; or remove one, for an entity it `removes`. The
+ *   database would let such a caller's change touch no row and say
+ *   nothing. Object: the operation's name.
+ * - `shared_entity_links_to_tenant`: a shared entity has a link
+ *   property to an entity that isn't shared. Object:
+ *   `entities.<entity>.properties.<property>`.
  * - `property_too_sensitive`: an entity spec marks a property
  *   `sensitive` or `secret`. Object:
  *   `entities.<entity>.properties.<property>`.
@@ -685,12 +918,12 @@ export type ServiceCheck =
   | 'effect_missing'
   | 'effect_on_query'
   | 'argument_name_reserved'
+  | 'script_marked_for_chat'
   | 'default_value_invalid'
   | 'response_shape_unsupported'
   | 'field_takes_arguments'
   | 'root_type_returned'
   | 'response_document_too_large'
-  | 'document_refused'
   | 'object_type_without_spec'
   | 'entity_spec_invalid'
   | 'entity_spec_missing'
@@ -699,6 +932,12 @@ export type ServiceCheck =
   | 'entity_label_not_returned'
   | 'entity_reference_unknown'
   | 'entity_field_without_property'
+  | 'edit_record_unclear'
+  | 'edit_argument_unclear'
+  | 'edit_without_version'
+  | 'shared_role_unknown'
+  | 'shared_role_not_allowed'
+  | 'shared_entity_links_to_tenant'
   | 'property_too_sensitive'
   | 'schemas_invalid';
 
@@ -718,30 +957,30 @@ export interface ServiceProblem {
  * Why the startup check couldn't vouch for the database, apart from
  * a gap in the tenant wall:
  *
- * - `connection_not_named`: `options` has a `wallCheck` property that
- *   doesn't name a connection, as `CommandRunnerOptions` says.
- * - `connection_failed`: the named connection's URL isn't valid, or
- *   it couldn't connect or broke.
- * - `pool_failed`: `sql` couldn't connect or broke, or its attempt at
- *   the lock ended in anything but a yes or a no.
+ * - `pool_failed`: `sql` couldn't connect or broke, or a query of
+ *   the check failed on it.
  * - `timed_out`: the check didn't finish within 30 seconds.
- * - `different_login`: `session_user` differs between the named
- *   connection and `sql`.
- * - `different_database`: the two don't reach the same live
- *   database.
  * - `key_table_unusable`: some mutation takes `idempotencyKey`, and
  *   `schemas` hold no `idempotency_key` table as
  *   `IDEMPOTENCY_KEY_TABLE_SQL` makes it, or the login lacks
  *   `SELECT`, `INSERT` or `UPDATE` on it.
+ * - `run_table_unusable`: the service has a mutation, and `schemas`
+ *   hold no `operation_run` table as `OPERATION_RUN_TABLE_SQL` makes
+ *   it, or the login lacks `INSERT` on it, or holds any other right
+ *   on it or on a column of it, `SELECT` included, however it got
+ *   it: as its owner, through `PUBLIC`, or through a role it
+ *   belongs to, inherited or not.
+ * - `version_unreadable`: the service has an edit of an entity, and
+ *   `schemas` hold no table for it as `ServiceDefinition` says, or
+ *   the login can't read its `id` and `version` and lock its rows.
+ *   Whether the database counts the version up isn't checked.
  */
 export type StartupCheckFailure =
-  | 'connection_not_named'
-  | 'connection_failed'
   | 'pool_failed'
   | 'timed_out'
-  | 'different_login'
-  | 'different_database'
-  | 'key_table_unusable';
+  | 'key_table_unusable'
+  | 'run_table_unusable'
+  | 'version_unreadable';
 
 /**
  * What is logged about one `internal` outcome. Every field holds only
@@ -814,32 +1053,28 @@ export interface CommandRunnerOptions extends ServiceDefinition {
   readonly handlers: { readonly [operation: string]: Handler };
   /**
    * The pool every operation's transaction uses, logged in as the
-   * service's login. The runner never closes it.
+   * service's login. The startup check runs on it too, so what is
+   * checked is what handlers use. The runner never closes it.
+   *
+   * It must be made from the service's one database address,
+   * and that address must go straight to the database, not
+   * through a pooler. Then every connection of the pool has the
+   * login and database the startup check saw. Through a pooler
+   * that isn't sure: it can give the check one database or login
+   * and a handler another, and the check would pass for a
+   * database handlers don't use.
+   * The runner is given a pool and not an address, so it can't
+   * tell and doesn't check. Whoever makes the pool must.
    */
   readonly sql: Sql;
   /**
    * The schemas handlers' unqualified names resolve in, as
    * pg-tenant-guard's `TenantScope` takes them. The
-   * `idempotency_key` table is found in them too. Default
+   * `idempotency_key` and `operation_run` tables, and the table of
+   * each record an edit changes, are found in them too. Default
    * `['public']`.
    */
   readonly schemas?: readonly string[];
-  /**
-   * Names the connection the startup check runs on, such as one that
-   * goes round a pooler. Giving it at all names one. If `options` has
-   * a `wallCheck` property whose value is undefined, null or anything
-   * but an object, or whose `connectionUrl` is missing, undefined,
-   * not a string, empty or only white space, such as from a missing
-   * environment variable, the start is refused as
-   * `connection_not_named`. Only when `options` has no `wallCheck`
-   * property does the check run on `sql`.
-   */
-  readonly wallCheck?:
-    | {
-        /** A `postgres://` URL for the same login and database. */
-        readonly connectionUrl: string | undefined;
-      }
-    | undefined;
   /**
    * Called once for each `internal` outcome. If it throws, or returns
    * a promise that rejects, that is ignored; a promise is never
@@ -897,7 +1132,8 @@ export interface DeclaredErrorValue {
 /**
  * How a call ended. `response` is for GraphQL and holds what the
  * document selected. Everything else is for the other surfaces, and
- * is the same whatever the document selected.
+ * is the same whatever the document selected, unless its response
+ * is over `RESPONSE_LIMITS`.
  *
  * - `result` is the operation's value as `responseShape` describes
  *   it: every field, in wire form, each link as a bare ID. It is
@@ -907,7 +1143,13 @@ export interface DeclaredErrorValue {
  *   `null` and `errors` is one `NotFound` with a message, while
  *   `response` just has the null.
  * - `message` says what was wrong, for people. For `internal` it is
- *   always `Unexpected error.`
+ *   always `Unexpected error.` For `outdated` it is always `The
+ *   record has changed since it was read. Read it again, then decide
+ *   whether to repeat the change.` or, for an operation that takes a
+ *   list of records, `At least one of the records has changed since
+ *   it was read. Read them again, then decide whether to repeat the
+ *   change.` It gives neither a version nor anything a record holds,
+ *   and doesn't say which record it was.
  * - `scope` is the one scope the call needed.
  */
 export type ExecuteResult =
@@ -926,7 +1168,11 @@ export type ExecuteResult =
       readonly response: GraphQLResponse;
     }
   | {
-      readonly outcome: 'badInput' | 'notAllowed' | 'internal';
+      readonly outcome:
+        | 'badInput'
+        | 'notAllowed'
+        | 'outdated'
+        | 'internal';
       readonly message: string;
       readonly response: GraphQLResponse;
     }
@@ -945,34 +1191,58 @@ export interface CommandRunner {
   readonly service: ServiceDescription;
 
   /**
+   * The roles of this caller that count, which are the only ones any
+   * operation runs with. Of the roles `caller` lists, by exact name:
+   *
+   * - one the schema's `Role` enum doesn't declare never counts;
+   * - when `caller.scopes` holds the service's admin scope, every
+   *   other one counts;
+   * - otherwise only `CHAT` and the roles marked with `@chat` count.
+   *
+   * They come in schema order, each once. The scope only lets listed
+   * roles count: it never adds one. A surface that shows a caller
+   * what they may do takes the roles from here and never from
+   * `caller.roles`, so what is shown and what would run agree.
+   *
+   * It never throws and needs no database. For a caller `execute`
+   * would find malformed it gives an empty list.
+   */
+  countedRoles(caller: Caller): readonly string[];
+
+  /**
    * Runs one document for one caller. This is the only way to run
    * an operation. It never rejects, and is safe to call
    * concurrently. It checks in this order, and the first refusal is
    * the outcome:
    *
    * 1. The document is `badInput` when it is over
-   *    `DOCUMENT_LIMITS`, doesn't parse or isn't valid for the
-   *    schema; when it doesn't hold exactly one operation
-   *    definition selecting exactly one root field; when it selects
-   *    anything but `id` and `__typename` on a link; or when it
-   *    gives one field of one type more than one response key. That
-   *    is counted over the whole document, fragments included, by the
-   *    type the field is selected on and the field's name:
-   *    `a: title b: title` on one type is refused, and so is `title`
-   *    in one place and `t: title` in another. Renaming a field the
-   *    same way everywhere is fine. It holds for introspection too,
-   *    and `@skip` and `@include` don't change it.
+   *    `DOCUMENT_LIMITS`, which come first and in their own order;
+   *    when it doesn't parse or isn't valid for the schema, a
+   *    fragment that leads back to itself included; when it doesn't
+   *    hold exactly one operation definition selecting exactly one
+   *    root field; when it selects anything but `id` and
+   *    `__typename` on a link; or when it nests introspection too
+   *    deeply, as below.
    *    For the one-root-field rule, root fields are counted as
    *    written: each alias, each repeat, each field reached through a
-   *    fragment, and `__typename` beside another field, whatever
-   *    `@skip` and `@include` say.
+   *    named or inline fragment, and `__typename`, `__schema` or
+   *    `__type` beside another field, whatever `@skip` and
+   *    `@include` say. So introspection never shares a document with
+   *    an operation. Below the root, a field may have any number of
+   *    aliases, and each counts toward `maxFields`.
+   *    Introspection is nested too deeply when `fields`,
+   *    `interfaces`, `possibleTypes` and `inputFields`, in any mix,
+   *    stand three deep inside one another under `__schema` or
+   *    `__type`, fragments followed. Two deep is allowed. This is
+   *    graphql-js's `MaxIntrospectionDepthRule`.
    *    A value written in the document, a variable's default
    *    included, is checked here by step 4's rules, so a malformed
    *    one is `badInput` whatever the caller's scopes and roles.
    *    Last, `operationName` is `badInput` when it is given and isn't
    *    the operation's name, or the operation has none.
    * 2. Without the operation's scope it is `missingScope`.
-   * 3. With none of its roles it is `notAllowed`.
+   * 3. When none of its roles is among the caller's that count, as
+   *    `countedRoles` gives them, it is `notAllowed`.
    * 4. A variable's value is `badInput` when it doesn't fit its type
    *    or isn't in its wire form, when any text in it holds a NUL, or
    *    when a required one is missing. The wire forms, always
@@ -991,17 +1261,105 @@ export interface CommandRunner {
    *      handler checks them and throws `BadInputError`; a value only
    *      the database refuses is `internal`.
    *
+   *    Last, an edit of several records is `badInput` when its list
+   *    holds no ID or more than `EDIT_LIMITS.maxRecords`, when one ID
+   *    is in it twice, or when `expectedVersion` doesn't hold each ID
+   *    in the list exactly once and no other. This is checked here,
+   *    after steps 2 and 3, for values written in the document too,
+   *    on the values a handler would get: a single value given for a
+   *    list is a list of one. IDs are compared as the records they
+   *    name, whatever their letter case.
+   *
    * Nothing has run until these pass: no handler is called and no
-   * transaction opened. Then the handler runs in one transaction
-   * from `tenantTransaction`, for the caller's tenant, user and
-   * declared roles, read-only for a query. What the handler wrote
-   * is kept only when the outcome is `ok`. Otherwise, `notFound`
-   * from a null entity included, nothing the handler wrote remains,
-   * whichever statement ends the transaction, with two
-   * exceptions: a handler that ends the transaction itself, and a
-   * connection lost during the commit, when all of it may remain.
-   * Both are `internal`, except as described below for a handler
-   * that ends it after it has settled.
+   * transaction opened. Then the handler runs in one transaction from
+   * `tenantTransaction`, for the caller's tenant, user and the roles
+   * that count, read-only for a query. What the handler wrote is kept
+   * only when the outcome is `ok`. Otherwise, `notFound` from a null
+   * entity included, nothing the handler wrote remains, whichever
+   * statement ends the transaction, with two exceptions: a handler
+   * that ends the transaction itself, and a connection lost during
+   * the commit, when all of it may remain. Both are `internal`,
+   * except as described below for a handler that ends it after it has
+   * settled.
+   *
+   * **An edit's version.** Every edit, as `versionArgument` says,
+   * takes `expectedVersion`, on every surface and from every caller.
+   * What follows is for an edit of one record; an edit of several
+   * is below. A missing or null one is `badInput` by the steps above,
+   * before any record is looked at. In the operation's transaction,
+   * after a repeat of a keyed call has been answered and before the
+   * handler is called, the runner looks the record up by its ID and
+   * locks it, as the login and through every policy on its table:
+   * - When it is found with exactly that version, the handler runs.
+   *   No other call can change the record until this one ends.
+   * - When it is found with any other version, a higher one included,
+   *   the call is `outdated`. The handler isn't called and nothing
+   *   changes.
+   * - When it isn't found, the call is never `outdated`. The handler
+   *   is called and reports what it does for an ID that never
+   *   existed. If the call would then be `ok`, it is `internal`
+   *   instead, logged with the `code` `ERR_EDITED_RECORD_NOT_FOUND`.
+   * - When more than one row is found, the call is `internal`, logged
+   *   with the `code` `ERR_EDITED_RECORD_NOT_UNIQUE`. The handler
+   *   isn't called.
+   *
+   * So of two edits based on one version, only one goes through: the
+   * other waits for it and is then `outdated`, or runs if the first
+   * kept nothing. An edit sent again without a key after it went
+   * through is `outdated` too, unless it changed nothing that is
+   * stored.
+   *
+   * **An edit of several records** is checked in the same way and at
+   * the same point, for all of them before the handler is called. The
+   * runner locks them in the order of their IDs, so two such edits of
+   * the same records never each wait for the other's lock. The first
+   * of these that applies decides:
+   * - When more than one row is found for an ID, the call is
+   *   `internal`, as above.
+   * - When any record is found with another version than the one
+   *   given for it, the call is `outdated`. The handler isn't called
+   *   and no record changes, those whose version was right included.
+   * - Otherwise the handler runs, with every record that was found
+   *   locked. If one wasn't found and the call would be `ok`, it is
+   *   `internal` instead, as above.
+   *
+   * The runner has then compared every version, so a handler can
+   * change all the records with one plain `UPDATE`, and has no
+   * version to compare. It must change only the records in the list:
+   * the runner doesn't notice it changing others.
+   *
+   * **Shared records.** A caller's roles are checked against the
+   * operation's, as for any other call, before anything runs. The
+   * policies on a shared table are only what holds when a handler's
+   * SQL is wrong. An insert they don't allow fails, and is
+   * `internal`, and so does an upsert that meets an existing row, or
+   * a `MERGE` that would change one. A plain update or delete they
+   * don't allow changes no row and says nothing. The runner doesn't
+   * notice that, so a handler that needs to know counts the rows it
+   * changed. What the runner keeps about a change to a shared
+   * record, which is its `operation_run` row and any remembered
+   * result, is kept in the tenant the caller made it from, behind
+   * that tenant's wall.
+   *
+   * **Who ran what.** When a mutation would be `ok`, the runner adds
+   * one row to `operation_run`, as `OPERATION_RUN_TABLE_SQL` says, in
+   * the operation's transaction. If it can't, the call is `internal`
+   * and nothing the handler wrote remains. So a change and its row
+   * are both there or neither is, with the exceptions above for a
+   * handler that ends its transaction. A query, any other outcome and
+   * a keyed repeat add none.
+   *
+   * **A response over `RESPONSE_LIMITS`.** A call that would be
+   * `ok`, `notFound` or `declaredError` is `badInput` instead,
+   * with a message that says to select less or ask for a
+   * smaller page, and gives neither the size nor any of the
+   * answer. The operation's whole transaction is undone and
+   * nothing less: what the handler wrote, anything the database
+   * kept about it, the `operation_run` row and the result for its
+   * key go together. What a handler did outside the database is
+   * not undone. This holds for every document, the generated ones and
+   * introspection included, and for a keyed repeat, which leaves
+   * the result remembered for its key as it was.
    *
    * **A handler that ends the transaction.** pg-tenant-guard looks
    * for this only when the work it runs resolves, and to roll back a
@@ -1046,10 +1404,14 @@ export interface CommandRunner {
    * opens itself.
    *
    * A document whose one root field is `__schema`, `__type` or
-   * `__typename` is introspection. It skips steps 2 and 3, opens no
-   * transaction and is `ok` for any caller, on purpose: it shows the
-   * service's operations, roles and descriptions, and no tenant's
-   * data. Step 1 applies to it in full, which bounds its cost.
+   * `__typename` is introspection. It skips steps 2 and 3, runs no
+   * handler, opens no transaction and is `ok` for any caller,
+   * unless step 1 or `RESPONSE_LIMITS` refuses it, on purpose: it
+   * shows the service's operations, roles and descriptions, and no
+   * tenant's data. A very large schema can then only be read in
+   * parts. It still needs a `Caller`, so a request without a
+   * valid token gets none of it. Step 1 applies to it in full,
+   * which bounds its cost.
    *
    * **The caller** is checked before step 1. One that is missing,
    * whose IDs are missing or aren't in wire form, or whose roles or
@@ -1057,29 +1419,34 @@ export interface CommandRunner {
    * document, and nothing runs. `execute` takes its own copy of the
    * caller's values before it returns its promise, so a later change
    * to `caller` or its lists changes nothing. Its IDs are put in
-   * lower case before any use. Roles the schema doesn't declare are
-   * dropped before any use too, so the transaction's `app.roles`
-   * never holds one. The log says which part was wrong by the
-   * `code` of its `FailureRecord`, never by the value. It is the
-   * first that applies of `ERR_CALLER_MISSING`,
-   * `ERR_CALLER_USER_ID`, `ERR_CALLER_TENANT_ID`,
-   * `ERR_CALLER_ROLES` and `ERR_CALLER_SCOPES`.
+   * lower case before any use. Roles that don't count, as
+   * `countedRoles` says, are dropped before any use too: the role
+   * check, the transaction's `app.roles`, the handler's `caller` and
+   * the record of who ran what never hold one. The log says which
+   * part was wrong by the `code` of its `FailureRecord`, never by the
+   * value. It is the first that applies of `ERR_CALLER_MISSING`,
+   * `ERR_CALLER_USER_ID`, `ERR_CALLER_TENANT_ID`, `ERR_CALLER_ROLES`
+   * and `ERR_CALLER_SCOPES`.
    *
-   * **Idempotency keys.** A mutation not declared idempotent takes an
-   * optional `idempotencyKey: String`, 1 to 255 characters as
-   * JavaScript counts them; another length is refused where a
-   * malformed value is, at step 1 or 4, and null is no key. A repeat
-   * is a call with a key that the same user already used in the same
-   * tenant. It passes steps 1 to 4 like any call. Then, for the same
-   * operation and equal arguments, the handler isn't run and `result`
-   * is the first call's. For another operation or other arguments it
-   * is `badInput`. Arguments are equal when a handler would get equal
-   * ones. They are compared by the hash the key table keeps. Only a
-   * call that committed is remembered, with no expiry. Of two calls
-   * with one key at once, one runs and the other waits for it, then
-   * repeats it, or runs itself if the first wasn't remembered. A
-   * remembered result that no longer fits a changed schema is
-   * `internal`.
+   * **Idempotency keys.** A mutation not declared idempotent, and
+   * every edit, declared idempotent or not, takes an optional
+   * `idempotencyKey: String`, 1 to 255 characters as JavaScript
+   * counts them; another length is refused where a malformed value
+   * is, at step 1 or 4, and null is no key. A repeat is a call with a
+   * key that the same user already used in the same tenant. It passes
+   * steps 1 to 4 like any call. Then, for the same operation and
+   * equal arguments, the handler isn't run and `result` is the first
+   * call's. For another operation or other arguments it is
+   * `badInput`. Arguments are equal when a handler would get equal
+   * ones and, for an edit, `expectedVersion` is the same, a list's
+   * order included. They are
+   * compared by the hash the key table keeps. A repeat of an edit is
+   * answered before its version is looked at, so it isn't refused as
+   * `outdated` for its own first call's change. Only a call that
+   * committed is remembered, with no expiry. Of two calls with one
+   * key at once, one runs and the other waits for it, then repeats
+   * it, or runs itself if the first wasn't remembered. A remembered
+   * result that no longer fits a changed schema is `internal`.
    */
   execute(request: ExecuteRequest): Promise<ExecuteResult>;
 }

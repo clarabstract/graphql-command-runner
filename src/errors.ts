@@ -31,7 +31,7 @@ export class ServiceDefinitionError extends Error {
  * Rejected by `createCommandRunner` when the startup check couldn't
  * vouch for the database. The message says what was found, with the
  * driver's error code if there is one. Neither it nor any property
- * holds the connection's URL or password.
+ * holds the database's address or password.
  */
 export class StartupCheckError extends Error {
   override readonly name: 'StartupCheckError' = 'StartupCheckError';
@@ -50,6 +50,16 @@ export class InvalidResultError extends Error {
   constructor(path: string, why: string) {
     super(`The result doesn't fit the schema at ${path}: ${why}`);
     this.path = path;
+  }
+}
+
+/** The record or records an edit names aren't there to be edited, or one of them isn't one record. Its code says which. */
+export class EditedRecordError extends Error {
+  override readonly name = 'EditedRecordError';
+  readonly code: 'ERR_EDITED_RECORD_NOT_FOUND' | 'ERR_EDITED_RECORD_NOT_UNIQUE';
+  constructor(code: EditedRecordError['code']) {
+    super(code);
+    this.code = code;
   }
 }
 

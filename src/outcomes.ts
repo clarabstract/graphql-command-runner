@@ -29,6 +29,11 @@ import type { Outcome, Surface } from './types.ts';
  *   list, is refused on every request.
  *
  * `null` means the outcome has no code on that surface.
+ *
+ * `outdated` shares its `rest` and `jsonrpc` codes with
+ * `declaredError`. A body with a declared error's type name is a
+ * declared error, and one without is `outdated`. On MCP its message
+ * tells.
  */
 export const OUTCOME_CODES = deepFrozen({
   ok: { graphql: null, rest: 200, jsonrpc: null, connect: null, mcp: null },
@@ -38,6 +43,7 @@ export const OUTCOME_CODES = deepFrozen({
   unauthenticated: { graphql: 'UNAUTHENTICATED', rest: 401, jsonrpc: 401, connect: 'unauthenticated', mcp: 401 },
   missingScope: { graphql: 'FORBIDDEN', rest: 403, jsonrpc: -32003, connect: 'permission_denied', mcp: 403 },
   notAllowed: { graphql: 'FORBIDDEN', rest: 403, jsonrpc: -32003, connect: 'permission_denied', mcp: 'isError' },
+  outdated: { graphql: 'CONFLICT', rest: 409, jsonrpc: -32009, connect: 'aborted', mcp: 'isError' },
   internal: { graphql: 'INTERNAL_SERVER_ERROR', rest: 500, jsonrpc: -32603, connect: 'internal', mcp: 'isError' },
 } as const satisfies { readonly [O in Outcome]: { readonly [S in Surface]: string | number | null } });
 

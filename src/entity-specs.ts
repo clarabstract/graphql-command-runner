@@ -14,16 +14,27 @@ import { readLabels } from './entity-labels.ts';
 import { entityOf } from './link-positions.ts';
 import { camelCase } from './names.ts';
 import { report, type Problems } from './problems.ts';
+import { isRecordVersion } from './record-references.ts';
 import { isRootType, specPathOf, type ServiceSchema } from './service-schema.ts';
 import type { LabelPart, LifecycleDescription, PropertyDescription } from './types.ts';
 
 const KEBAB = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const ENTITY_REFERENCE = /^entities\.[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/** A value of the schema's `Role` enum, by GraphQL's form of a name. */
+const ROLE = /^[_A-Za-z][_0-9A-Za-z]*$/;
 const SENSITIVITIES: ReadonlySet<unknown> = new Set(['none', 'personal', 'sensitive', 'confidential', 'secret']);
 const TOO_SENSITIVE: ReadonlySet<unknown> = new Set(['sensitive', 'secret']);
 
 type PropertyType = PropertyDescription['type'];
 type BuiltIn = Extract<PropertyType, { kind: 'built-in' }>['type'];
 const BUILT_INS: ReadonlySet<string> = new Set<BuiltIn>(['short-text', 'long-text', 'whole-number', 'decimal', 'yes-no', 'date', 'date-time']);
+
+/** Who may write the records of an entity every tenant shares, as `written-by` says: roles, each once, or for `add` everyone. */
+export interface WrittenBy {
+  readonly add: readonly string[] | 'everyone';
+  readonly change: readonly string[];
+  readonly remove: readonly string[];
+}
 
 /** What one entity's spec says, as far as the runner reads it. */
 export interface EntitySpec {
@@ -32,6 +43,8 @@ export interface EntitySpec {
   readonly properties: ReadonlyMap<string, PropertyDescription>;
   readonly lifecycles: ReadonlyMap<string, LifecycleDescription>;
   readonly definitions: ReadonlySet<string>;
+  /** Set when every tenant shares its records, and null when they belong to one. */
+  readonly shared: WrittenBy | null;
   /** Null when it is missing or invalid, which has been reported. */
   readonly label: readonly LabelPart[] | null;
 }
@@ -128,7 +141,35 @@ class EntityReader {
       properties,
       lifecycles,
       definitions: new Set(isMapping(definitions) ? [...definitions.keys()].map(String) : []),
+      shared: this.#shared(),
     };
+  }
+
+  /** Who writes the entity's records, when every tenant shares them. Read strictly: a slip here would change who may write what every tenant reads. */
+  #shared(): WrittenBy | null {
+    const belongsTo = this.#spec.has('belongs-to') ? this.#spec.get('belongs-to') : 'tenant';
+    const known = typeof belongsTo === 'string' && (['tenant', 'every-tenant', 'global'].includes(belongsTo) || ENTITY_REFERENCE.test(belongsTo));
+    if (!known) this.#invalid('the entity has a `belongs-to` that is none of tenant, every-tenant, global and entities.<entity>');
+    if (belongsTo !== 'every-tenant') {
+      if (known && this.#spec.has('written-by')) this.#invalid('the entity has `written-by`, which only one that belongs to every-tenant has');
+      return null;
+    }
+    const writtenBy = this.#spec.get('written-by');
+    if (!isMapping(writtenBy)) {
+      this.#invalid('the entity belongs to every-tenant, so it needs a `written-by` with `add`, `change` and `remove`');
+      return null;
+    }
+    const writers = (verb: keyof WrittenBy): readonly string[] => {
+      const given = writtenBy.get(verb);
+      if (given === 'nobody') return [];
+      if (Array.isArray(given) && given.length > 0 && given.every((role) => typeof role === 'string' && ROLE.test(role))) return [...new Set(given as string[])];
+      this.#invalid(`\`${verb}\` in \`written-by\` must be a list of roles, at least one, or nobody${verb === 'add' ? ', or everyone' : ''}`);
+      return [];
+    };
+    for (const key of writtenBy.keys()) {
+      if (!['add', 'change', 'remove'].includes(String(key))) this.#invalid(`\`written-by\` has the key ${String(key)}, which is none of add, change and remove`);
+    }
+    return { add: writtenBy.get('add') === 'everyone' ? 'everyone' : writers('add'), change: writers('change'), remove: writers('remove') };
   }
 
   /** The text `from` must have under `key`. */
@@ -289,6 +330,15 @@ export function readEntitySpecs(texts: unknown, problems: Problems): EntitySpecs
   for (const [entity, from] of links) {
     if (!specs.has(entity)) report(problems, 'entity_spec_missing', `entities.${entity}`, `the spec of entities.${from} links to it, and no entity spec for it was given`);
   }
+  for (const spec of specs.values()) {
+    if (!spec?.shared) continue;
+    for (const { name: property, type } of spec.properties.values()) {
+      const linked = type.kind === 'link' ? specs.get(type.entity) : undefined;
+      if (linked && !linked.shared) {
+        report(problems, 'shared_entity_links_to_tenant', `entities.${spec.name}.properties.${property}`, `every tenant shares entities.${spec.name}, and this links to entities.${linked.name}, which is not shared`);
+      }
+    }
+  }
   // Only now is it known which specs are valid.
   const parts = readLabels(specs, labels, problems);
   return new Map([...specs].map(([name, spec]) => [name, spec && { ...spec, label: parts.get(name) ?? null }]));
@@ -329,7 +379,7 @@ export function checkTypesAgainstSpecs(service: ServiceSchema, specs: EntitySpec
     const spec = entity === undefined ? undefined : specs.get(entity);
     if (!isObjectType(type) || !entity || !spec) continue;
     for (const field of Object.values(type.getFields())) {
-      if (field.name === 'id') continue;
+      if (field.name === 'id' || isRecordVersion(field)) continue;
       const path = specPathOf(schema, field);
       const known =
         path === undefined

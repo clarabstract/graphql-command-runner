@@ -2,6 +2,7 @@
 import type { Sql } from 'postgres';
 import {
   IDEMPOTENCY_KEY_TABLE_SQL,
+  OPERATION_RUN_TABLE_SQL,
   createCommandRunner,
   type Caller,
   type CommandRunner,
@@ -16,7 +17,8 @@ import { memoryLog } from './fake-sql.ts';
 import { newWireId } from './ids.ts';
 
 export const KEY_TABLE_GRANT = `GRANT SELECT, INSERT, UPDATE ON idempotency_key TO ${ROLES.service};`;
-export const NOTES_MIGRATION = `${notesTable(ROLES.service)}\n${IDEMPOTENCY_KEY_TABLE_SQL}\n${KEY_TABLE_GRANT}`;
+export const RUN_TABLE_GRANT = `GRANT INSERT ON operation_run TO ${ROLES.service};`;
+export const NOTES_MIGRATION = [notesTable(ROLES.service), IDEMPOTENCY_KEY_TABLE_SQL, KEY_TABLE_GRANT, OPERATION_RUN_TABLE_SQL, RUN_TABLE_GRANT].join('\n');
 
 export interface NotesDatabase {
   readonly db: TestDatabase;
@@ -49,7 +51,7 @@ export async function createNotesDatabase(label: string, migration = NOTES_MIGRA
   };
 }
 
-/** Someone new, in a tenant of their own. */
+/** Someone new, in a tenant of their own, with the admin scope, so that every role they're given counts. */
 export function someone(): Caller {
-  return { userId: newWireId(), tenantId: newWireId(), roles: ['MEMBER'], scopes: ['notes:read', 'notes:write'] };
+  return { userId: newWireId(), tenantId: newWireId(), roles: ['MEMBER'], scopes: ['notes:read', 'notes:write', 'notes:admin'] };
 }

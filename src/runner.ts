@@ -15,23 +15,37 @@ import { TenantTransactionError, tenantTransaction } from 'pg-tenant-guard';
 import type { TransactionSql } from 'postgres';
 import { checkCaller, type CheckedCaller } from './caller.ts';
 import { checkDocument, type CheckedDocument } from './documents.ts';
-import { BadInputError, ServiceDefinitionError } from './errors.ts';
+import { checkVersions, versionsProblem, wantedVersions, type WantedVersions } from './edit-versions.ts';
+import { BadInputError, EditedRecordError, ServiceDefinitionError } from './errors.ts';
 import { failureRecord, logSafely, logToConsole } from './failure-record.ts';
 import { IDEMPOTENCY_KEY, claimKey, keyedCall, rememberResult, type KeyedCall } from './idempotency.ts';
 import { decodeArguments, decodeInput, keyProblem } from './inputs.ts';
+import { VERSION_ARGUMENT } from './names.ts';
+import { recordRun } from './operation-runs.ts';
 import { NOT_FOUND_TYPENAME, OUTCOME_CODES } from './outcomes.ts';
 import { report, type Problems } from './problems.ts';
+import { isOverResponseLimit } from './response-size.ts';
 import { declaredErrorsIn, resultReader, withLinkObjects, type ResultReader } from './results.ts';
+import { givenRecords, returnedRecords, withoutRepeats, type RecordReference } from './run-records.ts';
+import { ownArguments } from './service-schema.ts';
 import { copyDefinition, descriptionOf, prepareService, type PreparedOperation } from './service.ts';
-import { checkDatabase, namedConnection } from './startup-check.ts';
-import type { CommandRunner, CommandRunnerOptions, DeclaredErrorValue, ExecuteRequest, ExecuteResult, GraphQLResponse, Handler, JsonValue } from './types.ts';
+import { checkDatabase } from './startup-check.ts';
+import type { Caller, CommandRunner, CommandRunnerOptions, DeclaredErrorValue, ExecuteRequest, ExecuteResult, GraphQLResponse, Handler, JsonValue } from './types.ts';
 
 /** The whole of what a caller learns of an `internal` outcome. */
 const INTERNAL_MESSAGE = 'Unexpected error.';
 
+/** The whole of what a caller learns of an outdated edit: neither a version nor which record it was. */
+const OUTDATED_MESSAGES = {
+  one: 'The record has changed since it was read. Read it again, then decide whether to repeat the change.',
+  several: 'At least one of the records has changed since it was read. Read them again, then decide whether to repeat the change.',
+} as const;
+
+const TOO_LARGE_MESSAGE = 'The answer is too large to send. Select less, or ask for a smaller page.';
+
 const NOT_FOUND_MESSAGE = 'Nothing was found in this tenant.';
 
-function refusedResponse(outcome: 'badInput' | 'missingScope' | 'notAllowed' | 'internal', errors: readonly GraphQLError[]): GraphQLResponse {
+function refusedResponse(outcome: 'badInput' | 'missingScope' | 'notAllowed' | 'outdated' | 'internal', errors: readonly GraphQLError[]): GraphQLResponse {
   return {
     errors: errors.map((error) => ({
       message: error.message,
@@ -41,7 +55,7 @@ function refusedResponse(outcome: 'badInput' | 'missingScope' | 'notAllowed' | '
   };
 }
 
-function refusal(outcome: 'badInput' | 'notAllowed' | 'internal', problem: string | readonly GraphQLError[]): ExecuteResult {
+function refusal(outcome: 'badInput' | 'notAllowed' | 'outdated' | 'internal', problem: string | readonly GraphQLError[]): ExecuteResult {
   const errors = typeof problem === 'string' ? [new GraphQLError(problem)] : problem;
   return { outcome, message: errors.map((e) => e.message).join(' '), response: refusedResponse(outcome, errors) };
 }
@@ -67,8 +81,12 @@ interface AdmittedCall {
   readonly caller: CheckedCaller;
   readonly args: Record<string, unknown>;
   readonly keyed: KeyedCall | undefined;
-  /** What the document selects from the operation's result. */
-  readonly respond: (result: JsonValue) => GraphQLResponse;
+  /** The version each record was read at, when the operation is an edit. */
+  readonly versions: WantedVersions | undefined;
+  /** The records the arguments name. */
+  readonly given: readonly RecordReference[];
+  /** What the document selects from the operation's result, or undefined when that is over `RESPONSE_LIMITS`. */
+  readonly respond: (result: JsonValue) => GraphQLResponse | undefined;
 }
 
 /** A savepoint name for one call, which no handler can know in advance and so make its own. */
@@ -127,34 +145,20 @@ function readSchemas(given: unknown, problems: Problems): readonly string[] {
  * check passes. The service's definition is checked first, with no
  * database. Then, within 30 seconds in all:
  *
- * - pg-tenant-guard's `assertTenantWall` runs on the connection
- *   `wallCheck` names, or on `sql` when it names none. A named
- *   connection that fails refuses the start; `sql` is never tried
- *   in its place.
- * - When one is named, the runner proves that `sql` reaches the same
- *   live database. The named connection is one connection, opened
- *   once: the wall check and the lock below both run on it, and if it
- *   breaks or would have to be reopened between them the start is
- *   refused as `connection_failed`. In a transaction, it takes an
- *   exclusive transaction-level advisory lock on a 64-bit key from a
- *   cryptographic random source, new for each start, and holds it
- *   until `sql` has answered. Meanwhile a transaction on `sql` calls
- *   `pg_try_advisory_xact_lock` with the same key. Only the answer
- *   `false`, meaning the key is already held, is proof. `true`
- *   refuses the start as `different_database`. An error, a lost
- *   connection or no answer is never proof, and refuses it as
- *   `pool_failed`, or `timed_out` when the 30 seconds run out.
- *   `session_user` is read in those same two transactions and must be
- *   the same in both, or the start is refused as `different_login`.
- *   Names of databases and servers aren't compared, so a branch or a
- *   replica with the same names is refused.
- * - When none is named, the wall check runs on `sql` itself, so there
- *   is no second connection to compare and no proof is made.
+ * - pg-tenant-guard's `assertTenantWall` runs on `sql`, the pool
+ *   handlers use. There is no second connection to name. It is told
+ *   the table of each shared entity, and the roles its spec lets add
+ *   to it, change it and remove from it, each once. A table that is
+ *   missing or doesn't match is a gap like any other.
  * - When a mutation takes `idempotencyKey`, the key table must be
  *   there and usable by the login.
+ * - When there is a mutation, the `operation_run` table must be
+ *   there, and the login able to add to it and nothing more.
+ * - When there is an edit, the table of the record it edits must be
+ *   there, with its version. That the database counts the version up
+ *   isn't checked: where it doesn't, an outdated edit goes through.
  *
- * It writes nothing to the database. The named connection is closed
- * before the promise settles.
+ * It writes nothing to the database.
  *
  * Requires PostgreSQL 15 or later, which the startup check enforces
  * through pg-tenant-guard.
@@ -187,12 +191,25 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
   const schemas = readSchemas(options.schemas, problems);
   if (!prepared || problems.length > 0) throw new ServiceDefinitionError(problems);
 
-  await checkDatabase({ sql, connectionUrl: namedConnection(options), schemas, needsKeyTable: prepared.operations.some((op) => op.keyed) });
+  const { schema, specs, checked: knownDocuments } = prepared;
+  await checkDatabase({
+    sql,
+    schemas,
+    needsKeyTable: prepared.operations.some((op) => op.added.has(IDEMPOTENCY_KEY)),
+    needsRunTable: prepared.operations.some((op) => op.kind === 'mutation'),
+    shared: new Map([...specs].flatMap(([entity, spec]) => (spec?.shared ? [[entity, spec.shared] as const] : []))),
+    edited: new Set(prepared.operations.flatMap(({ records }) => (records.edit ? [(records.actsOn ?? records.actsOnSeveral)!.entity] : []))),
+  });
 
   // Described from a schema of its own, so nothing done to the one it shows changes the one that runs.
   const service = descriptionOf(prepareService(definition, []).service!);
-  const { schema, checked: knownDocuments } = prepared;
-  const roleNames: ReadonlySet<string> = new Set(prepared.roles.map((role) => role.name));
+  /** For each field of an object type that holds a record's ID, the record's entity. */
+  const idFields = new Map<string, string>();
+  for (const type of prepared.types) {
+    if (type.refersTo?.kind === 'entity') idFields.set(`${type.name}.id`, type.refersTo.entity);
+    for (const member of type.members) if (member.refersTo?.kind === 'entity') idFields.set(`${type.name}.${member.name}`, member.refersTo.entity);
+  }
+  const entityOfField = (type: string, field: string) => idFields.get(`${type}.${field}`);
   const operations: ReadonlyMap<string, RunnableOperation> = new Map(
     prepared.operations.map((op) => [op.name, { ...op, handler: handlers.get(op.name)!, reader: resultReader(schema, op.name, op.responseShape) }]),
   );
@@ -202,8 +219,9 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
     return refusal('internal', INTERNAL_MESSAGE);
   };
 
-  /** Runs a document's selections over a value already worked out. None of the service's code runs here. */
-  const select = ({ document }: CheckedDocument, rootValue: Record<string, unknown>, variableValues: Record<string, unknown>): GraphQLResponse => {
+  /** Runs a document's selections over a value already worked out. Gives undefined when the response is over the limit. None of the service's code runs here. */
+  const select = ({ document }: CheckedDocument, rootValue: Record<string, unknown>, variableValues: Record<string, unknown>): GraphQLResponse | undefined => {
+    if (isOverResponseLimit(schema, document, rootValue, variableValues)) return undefined;
     const result = graphqlExecute({ schema, document, rootValue, variableValues }) as ExecutionResult;
     if (result.errors?.length || !result.data) throw new Error('A checked document could not select from a checked result.', { cause: result.errors?.[0] });
     // graphql-js gives objects with no prototype. This gives plain ones, holding nothing but JSON.
@@ -244,6 +262,7 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
     let values: { [name: string]: unknown };
     let args: Record<string, unknown> | undefined;
     let keyed: KeyedCall | undefined;
+    let versions: WantedVersions | undefined;
     try {
       const given: unknown = request.variables ?? {};
       if (typeof given !== 'object' || Array.isArray(given)) return refusal('badInput', 'The variables must be an object.');
@@ -260,12 +279,17 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
         (node) => getDirectiveValues(GraphQLSkipDirective, node, values)?.['if'] !== true && getDirectiveValues(GraphQLIncludeDirective, node, values)?.['if'] !== false,
       );
       if (operation && included) {
-        const { [IDEMPOTENCY_KEY]: key, ...rest } = decodeArguments(operation.field.args, getArgumentValues(operation.field, field, values));
+        const { [IDEMPOTENCY_KEY]: key, [VERSION_ARGUMENT]: version, ...rest } = decodeArguments(operation.field.args, getArgumentValues(operation.field, field, values));
         args = rest;
         if (typeof key === 'string') {
           const problem = keyProblem(key);
           if (problem) return refusal('badInput', problem);
-          keyed = keyedCall(caller.tenantId, caller.userId, key, operation.name, args);
+          keyed = keyedCall(caller.tenantId, caller.userId, key, operation.name, operation.records.edit ? { ...args, [VERSION_ARGUMENT]: version } : args);
+        }
+        if (operation.records.edit) {
+          const problem = versionsProblem(operation.records, args, version);
+          if (problem) return refusal('badInput', problem);
+          versions = wantedVersions(operation.records, args, version);
         }
       }
     } catch (error) {
@@ -274,12 +298,17 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
       if (error instanceof RangeError) return refusal('badInput', 'The variables are nested too deeply.');
       throw error;
     }
-    if (!operation || !args) return { outcome: 'ok', result: null, response: select(checked, {}, values) };
+    if (!operation || !args) {
+      const response = select(checked, {}, values);
+      return response ? { outcome: 'ok', result: null, response } : refusal('badInput', TOO_LARGE_MESSAGE);
+    }
     const respond = (result: JsonValue) => select(checked, { [operation.name]: withLinkObjects(operation.responseShape, result) }, values);
-    return { operation, caller, args, keyed, respond };
+    // Read now: a handler may change its arguments.
+    const given = operation.kind === 'mutation' ? givenRecords(schema, specs, ownArguments(operation), operation.records, args) : [];
+    return { operation, caller, args, keyed, versions, given, respond };
   }
 
-  async function run({ operation, caller: { userId, tenantId, roles }, args, keyed, respond }: AdmittedCall): Promise<ExecuteResult> {
+  async function run({ operation, caller: { userId, tenantId, roles }, args, keyed, versions, given, respond }: AdmittedCall): Promise<ExecuteResult> {
     const scope = { tenantId, userId, roles, readOnly: operation.kind === 'query', schemas };
     try {
       return await tenantTransaction(sql, scope, async (tx): Promise<ExecuteResult> => {
@@ -294,8 +323,13 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
             throw new RolledBack(refusal('badInput', `That ${IDEMPOTENCY_KEY} was already used for a different call: another operation or other arguments.`));
           }
           const result = operation.reader.fromMemory(JSON.parse(earlier.result));
-          return { outcome: 'ok', result, response: respond(result) };
+          const response = respond(result);
+          if (!response) throw new RolledBack(refusal('badInput', TOO_LARGE_MESSAGE));
+          return { outcome: 'ok', result, response };
         }
+
+        const compared = versions && (await checkVersions(tx, versions));
+        if (compared === 'outdated') throw new RolledBack(refusal('outdated', OUTDATED_MESSAGES[operation.records.actsOn ? 'one' : 'several']));
 
         let value: unknown;
         try {
@@ -309,7 +343,8 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
 
         if (operation.nullIsNotFound && (value === null || value === undefined)) {
           const errors = [{ __typename: NOT_FOUND_TYPENAME, message: NOT_FOUND_MESSAGE }] as const;
-          const nothing: ExecuteResult = { outcome: 'notFound', result: null, errors, response: respond(null) };
+          // A null is never too large to answer with.
+          const nothing: ExecuteResult = { outcome: 'notFound', result: null, errors, response: respond(null)! };
           await undoIfStillOpen(tx, savepoint, saved);
           // This resolves, where the other refusals reject, so that tenantTransaction
           // makes its closing checks: a null after a failed query is a failure. What
@@ -323,13 +358,30 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
         if (first) {
           const errors: [DeclaredErrorValue, ...DeclaredErrorValue[]] = [first, ...rest];
           const outcome = first.__typename === NOT_FOUND_TYPENAME ? 'notFound' : 'declaredError';
-          const refused: ExecuteResult = { outcome, result, errors, response: respond(result) };
+          const response = respond(result);
+          const refused: ExecuteResult = response ? { outcome, result, errors, response } : refusal('badInput', TOO_LARGE_MESSAGE);
           await undoIfStillOpen(tx, savepoint, saved);
           throw new RolledBack(refused);
         }
-        const answer: ExecuteResult = { outcome: 'ok', result, response: respond(result) };
-        if (keyed) await rememberResult(tx, keyed, result);
-        return answer;
+        if (compared === 'missing') throw new EditedRecordError('ERR_EDITED_RECORD_NOT_FOUND');
+        const response = respond(result);
+        if (!response) {
+          // This resolves too, for the same reason: a result after a failed query is a failure, however large it is.
+          await undoIfStillOpen(tx, savepoint, saved);
+          return refusal('badInput', TOO_LARGE_MESSAGE);
+        }
+        if (operation.kind === 'mutation') {
+          const records = withoutRepeats([...given, ...returnedRecords(operation.responseShape, result, entityOfField)]);
+          try {
+            await recordRun(tx, { tenantId, userId, roles, operation: operation.name, records });
+            if (keyed) await rememberResult(tx, keyed, result);
+          } catch (error) {
+            // When the handler ended the transaction, that is what went wrong, and this throws it.
+            await undoIfStillOpen(tx, savepoint, saved);
+            throw error;
+          }
+        }
+        return { outcome: 'ok', result, response };
       });
     } catch (error) {
       return error instanceof RolledBack ? error.result : internal(operation.name, error);
@@ -338,10 +390,17 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
 
   return Object.freeze({
     service,
+    countedRoles(caller: Caller): readonly string[] {
+      try {
+        return [...checkCaller({ caller }, prepared).roles];
+      } catch {
+        return [];
+      }
+    },
     execute(request: ExecuteRequest): Promise<ExecuteResult> {
       let name: string | null = null;
       try {
-        const caller = checkCaller(request, roleNames);
+        const caller = checkCaller(request, prepared);
         const call = admit(request, caller, (operation) => (name = operation));
         return 'outcome' in call ? Promise.resolve(call) : run(call);
       } catch (error) {

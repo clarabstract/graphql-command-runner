@@ -2,7 +2,8 @@
 import { print, type GraphQLSchema } from 'graphql';
 import { checkDocument, type CheckedDocument } from './documents.ts';
 import { checkLabelsReturned, describeEntities } from './entity-labels.ts';
-import { checkTypesAgainstSpecs, readEntitySpecs } from './entity-specs.ts';
+import { checkTypesAgainstSpecs, readEntitySpecs, type EntitySpecs } from './entity-specs.ts';
+import { checkEdits, checkSharedRoles } from './edit-checks.ts';
 import { ServiceDefinitionError } from './errors.ts';
 import { deepFrozen } from './frozen.ts';
 import { checkDefaults } from './inputs.ts';
@@ -25,22 +26,23 @@ export interface PreparedOperation extends Operation {
 export interface PreparedService {
   readonly name: string;
   readonly schema: GraphQLSchema;
-  readonly scopes: { readonly read: string; readonly write: string };
-  readonly roles: readonly { readonly name: string; readonly description: string | null }[];
+  readonly specs: EntitySpecs;
+  readonly scopes: ServiceDescription['scopes'];
+  readonly roles: ServiceDescription['roles'];
   readonly operations: readonly PreparedOperation[];
   /** What `describeService` gives for each operation, in the same order. */
   readonly operationDescriptions: readonly OperationDescription[];
   readonly entities: readonly EntityDescription[];
   readonly types: readonly TypeDescription[];
-  /** Each generated and registered document, already checked, by its text. */
+  /** Each generated document, already checked, by its text. */
   readonly checked: ReadonlyMap<string, CheckedDocument>;
 }
 
 const SERVICE_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
 /** The author's definition, copied, so that nothing done to it later changes the service. */
-export function copyDefinition({ name, schema, entitySpecs, documents }: ServiceDefinition): ServiceDefinition {
-  return { name, schema, entitySpecs: Array.isArray(entitySpecs) ? [...(entitySpecs as readonly string[])] : [], documents: { ...documents } };
+export function copyDefinition({ name, schema, entitySpecs }: ServiceDefinition): ServiceDefinition {
+  return { name, schema, entitySpecs: Array.isArray(entitySpecs) ? [...(entitySpecs as readonly string[])] : [] };
 }
 
 /**
@@ -54,9 +56,12 @@ export function prepareService(definition: ServiceDefinition, problems: Problems
   if (typeof name !== 'string' || !SERVICE_NAME.test(name)) {
     report(problems, 'service_name_invalid', String(name), 'a service name is words of the letters a to z and digits, joined by single hyphens, starting with a letter');
   }
-  const scopes = { read: `${name}:read`, write: `${name}:write` };
-  const built = buildServiceSchema(definition.schema, problems);
-  const specs = readEntitySpecs(definition.entitySpecs, problems);
+  const scopes = { read: `${name}:read`, write: `${name}:write`, admin: `${name}:admin` };
+  // Read first, because which operations are edits depends on them. The schema's problems still come first.
+  const specProblems: Problems = [];
+  const specs = readEntitySpecs(definition.entitySpecs, specProblems);
+  const built = buildServiceSchema(definition.schema, specs, problems);
+  problems.push(...specProblems);
   if (!built) return {};
 
   const { schema } = built;
@@ -90,15 +95,13 @@ export function prepareService(definition: ServiceDefinition, problems: Problems
       scope: operation.kind === 'query' ? scopes.read : scopes.write,
     });
   }
-  for (const [key, text] of Object.entries(definition.documents ?? {})) {
-    const check = checkDocument(schema, text);
-    if ('errors' in check) report(problems, 'document_refused', key, check.errors.map((e) => e.message).join(' '));
-    else checked.set(text, check);
-  }
   checkTypesAgainstSpecs(built, specs, problems);
   checkReferences(built, specs, problems);
+  checkEdits(built, specs, problems);
+  checkSharedRoles(built, specs, problems);
   checkLabelsReturned(built, specs, problems);
   if (problems.length > before) return { operationNames };
+  const roles = declaredRoles(schema).map(({ name: role, description, marked }) => ({ name: role, description, chat: marked || role === 'CHAT' }));
   const operationDescriptions = operations.map((op): OperationDescription => ({
     name: op.name,
     kind: op.kind,
@@ -113,7 +116,7 @@ export function prepareService(definition: ServiceDefinition, problems: Problems
   }));
   return {
     operationNames,
-    service: { name, schema, scopes, roles: declaredRoles(schema), operations, operationDescriptions, entities: describeEntities(specs), types: describeTypes(built, specs), checked },
+    service: { name, schema, specs, scopes, roles, operations, operationDescriptions, entities: describeEntities(specs), types: describeTypes(built, specs), checked },
   };
 }
 

@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { getIntrospectionQuery } from 'graphql';
-import { DOCUMENT_LIMITS, createCommandRunner, type Caller, type ExecuteResult, type Handler } from '../../src/index.ts';
+import { DOCUMENT_LIMITS, EDIT_LIMITS, RESPONSE_LIMITS, createCommandRunner, newId, type Caller, type ExecuteResult, type Handler } from '../../src/index.ts';
 import { handlers as notesHandlers } from '../fixtures/notes/service.ts';
 import { definitionOf, fixtureDefinition } from '../support/definitions.ts';
 import { fakeSql, memoryLog } from '../support/fake-sql.ts';
@@ -40,8 +40,8 @@ async function setupDeep() {
 }
 
 describe('DOCUMENT_LIMITS', () => {
-  it('are 10000 tokens and 16 levels, and cannot be changed', () => {
-    assert.deepEqual({ ...DOCUMENT_LIMITS }, { maxTokens: 10_000, maxDepth: 16 });
+  it('are 10000 tokens, 16 levels and 500 fields, and cannot be changed', () => {
+    assert.deepEqual({ ...DOCUMENT_LIMITS }, { maxTokens: 10_000, maxDepth: 16, maxFields: 500 });
     assert.ok(Object.isFrozen(DOCUMENT_LIMITS));
     assert.throws(() => ((DOCUMENT_LIMITS as { maxDepth: number }).maxDepth = 99));
   });
@@ -250,9 +250,82 @@ describe('introspection', () => {
 
   it('is still refused when the document is bad: step 1 applies to it in full', async () => {
     const { runner } = await setupNotes();
-    for (const document of ['{ __schema { nope } }', '{ __schema { types { a: name b: name } } }', '{ __schema { queryType { name } } __typename }', '{ __schema { queryType { name } } '.concat('} { __typename }')]) {
+    for (const document of ['{ __schema { nope } }', '{ __schema { queryType { name } } __typename }', '{ __schema { queryType { name } } '.concat('} { __typename }')]) {
       const result = await runner.execute({ document, caller: nobody });
       assert.equal(result.outcome, 'badInput', document);
     }
+  });
+});
+
+describe('the field limit', () => {
+  const run = async (document: string, caller = notes) => {
+    const { runner, transactions } = await setupNotes({ notes: () => [] });
+    return { result: await runner.execute({ document, caller }), transactions };
+  };
+  const aliases = (count: number, from = 0) => Array.from({ length: count }, (_, i) => `a${from + i}: body`).join(' ');
+
+  it('takes 500 fields and refuses 501, each alias and each __typename counted', async () => {
+    assert.equal((await run(`{ notes { __typename ${aliases(498)} } }`)).result.outcome, 'ok');
+    const { result, transactions } = await run(`{ notes { __typename ${aliases(499)} } }`, nobody);
+    assert.equal(result.outcome, 'badInput');
+    assert.match(messageOf(result)!, /500 fields/);
+    assert.equal(transactions.length, 0);
+  });
+
+  it('counts a skipped field, and a fragment everywhere it is spread', async () => {
+    assert.equal((await run(`{ notes { ${aliases(499)} colour @skip(if: true) } }`)).result.outcome, 'badInput');
+    const spread = (fields: number) => `{ notes { ...F ... on Note { ...F } } } fragment F on Note { ${aliases(fields)} }`;
+    assert.equal((await run(spread(249))).result.outcome, 'ok');
+    assert.equal((await run(spread(250))).result.outcome, 'badInput');
+  });
+
+  it('refuses fragments that multiply, and one that leads back to itself, quickly', async () => {
+    const chain = Array.from({ length: 12 }, (_, i) => `fragment F${i} on Note { ...F${i + 1} ...F${i + 1} }`).join(' ');
+    const started = performance.now();
+    for (const document of [`{ notes { ...F0 } } ${chain} fragment F12 on Note { body }`, '{ notes { ...A } } fragment A on Note { body ...B } fragment B on Note { ...A }']) {
+      assert.equal((await run(document)).result.outcome, 'badInput');
+    }
+    assert.ok(performance.now() - started < 1000);
+  });
+
+  it('leaves room for the whole introspection query', async () => {
+    const document = getIntrospectionQuery({ descriptions: true, specifiedByUrl: true, directiveIsRepeatable: true, schemaDescription: true, inputValueDeprecation: true, oneOf: true });
+    assert.equal((await run(document, nobody)).result.outcome, 'ok');
+  });
+});
+
+describe('RESPONSE_LIMITS', () => {
+  const max = RESPONSE_LIMITS.maxCharacters;
+  const note = (body: string) => ({ id: newId(), body, colour: 'RED', authorId: newId() });
+
+  it('is 4000000 characters and, like EDIT_LIMITS, cannot be changed', () => {
+    assert.deepEqual([{ ...RESPONSE_LIMITS }, { ...EDIT_LIMITS }], [{ maxCharacters: 4_000_000 }, { maxRecords: 1000 }]);
+    assert.ok(Object.isFrozen(RESPONSE_LIMITS) && Object.isFrozen(EDIT_LIMITS));
+  });
+
+  it('counts each key and value every time it appears, to the character', async () => {
+    // Keys: notes, and b twice. Values: the body twice, an empty one counting as 1.
+    const ask = async (length: number) => {
+      const { runner, transactions } = await setupNotes({ notes: () => [note('x'.repeat(length)), note('')] });
+      return { result: await runner.execute({ document: '{ notes { b: body } }', caller: notes }), transactions };
+    };
+    const fits = max - 'notes'.length - 2 - 1;
+    assert.equal((await ask(fits)).result.outcome, 'ok');
+    const { result, transactions } = await ask(fits + 1);
+    assert.equal(result.outcome, 'badInput');
+    assert.deepEqual(Object.keys(result).sort(), ['message', 'outcome', 'response']);
+    assert.match(messageOf(result)!, /Select less, or ask for a smaller page/);
+    assert.equal(transactions.length, 1);
+  });
+
+  it('refuses a declared error the same way, rolled back and not logged', async () => {
+    const { runner, transactions, records } = await setupNotes({
+      addNote: () => ({ note: null, errors: [{ __typename: 'BodyTaken', message: 'taken', note: note('x'.repeat(10_000)) }] }),
+    });
+    const many = Array.from({ length: 450 }, (_, i) => `a${i}: body`).join(' ');
+    const document = `mutation { addNote(body: "b", colour: RED) { errors { ... on BodyTaken { note { ${many} } } } } }`;
+    assert.equal((await runner.execute({ document, caller: notes })).outcome, 'badInput');
+    assert.equal(transactions[0]!.outcome, 'rolled back');
+    assert.deepEqual(records, []);
   });
 });

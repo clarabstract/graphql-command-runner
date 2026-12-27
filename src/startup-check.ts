@@ -1,77 +1,86 @@
 // Whether a service may start on the database its pool reaches: the tenant
-// wall has no gap, the pool reaches the database that was checked, and the
-// table the idempotency keys need is there.
-import { randomBytes } from 'node:crypto';
-import { TenantWallError, assertTenantWall } from 'pg-tenant-guard';
-import postgres, { type Sql } from 'postgres';
+// wall has no gap, and the tables the runner itself uses are there and open to
+// the login as far as it needs, and no further.
+import { TenantWallError, assertTenantWall, type SharedTable } from 'pg-tenant-guard';
+import type { Sql } from 'postgres';
+import { canLockVersions, findTable } from './catalog.ts';
+import type { WrittenBy } from './entity-specs.ts';
 import { StartupCheckError } from './errors.ts';
 import { errorCode } from './failure-record.ts';
 import { keyTableProblem } from './idempotency.ts';
+import { snakeCase } from './names.ts';
+import { runTableProblem } from './operation-runs.ts';
+import type { StartupCheckFailure } from './types.ts';
 
 /** How long the whole check may take. */
 const TIME_LIMIT_MS = 30_000;
 
 export interface StartupCheck {
   readonly sql: Sql;
-  /** The URL of the connection to check on, or undefined to check on `sql`. */
-  readonly connectionUrl: string | undefined;
   readonly schemas: readonly string[];
   /** Whether some mutation takes an idempotency key. */
   readonly needsKeyTable: boolean;
+  /** Whether there is a mutation, whose runs are recorded. */
+  readonly needsRunTable: boolean;
+  /** The entities every tenant shares, by key, with who may write each. */
+  readonly shared: ReadonlyMap<string, WrittenBy>;
+  /** The entities some operation edits, by key. */
+  readonly edited: ReadonlySet<string>;
   readonly timeLimitMs?: number;
 }
 
 /**
- * The URL `options.wallCheck` names, or undefined when there is no such
- * property. Anything the property holds but a usable name is refused: a
- * missing environment variable must not quietly move the check to the pool.
- */
-export function namedConnection(options: object): string | undefined {
-  if (!('wallCheck' in options)) return undefined;
-  const given = options.wallCheck;
-  const url: unknown = given !== null && typeof given === 'object' ? (given as { connectionUrl?: unknown }).connectionUrl : undefined;
-  if (typeof url === 'string' && url.trim() !== '') return url;
-  throw new StartupCheckError('connection_not_named', 'wallCheck was given, but its connectionUrl names no connection. Is an environment variable missing?');
-}
-
-/**
  * An error from the driver as a `StartupCheckError`. Only its code is kept:
- * its message and properties can hold the connection's URL or password.
+ * its message and properties can hold the database's address or password.
  */
-function failed(reason: 'connection_failed' | 'pool_failed', error: unknown): Error {
+function poolFailed(error: unknown): Error {
   if (error instanceof StartupCheckError || error instanceof TenantWallError) return error;
   const code = errorCode(error);
-  const what = reason === 'connection_failed' ? 'The connection wallCheck names failed' : "The service's pool, sql, failed";
-  return new StartupCheckError(reason, `${what} during the startup check${code ? ` (${code})` : ''}.`);
+  return new StartupCheckError('pool_failed', `The service's pool, sql, failed during the startup check${code ? ` (${code})` : ''}.`);
+}
+
+/** The table of each shared entity, as pg-tenant-guard takes it. */
+async function sharedTables({ sql, schemas, shared }: StartupCheck): Promise<SharedTable[]> {
+  const tables: SharedTable[] = [];
+  for (const [entity, { add, change, remove }] of shared) {
+    const name = snakeCase(entity);
+    // One that isn't there is a gap for pg-tenant-guard to report, under the first schema it could have been in.
+    const schema = (await findTable(sql, schemas, name))?.schema ?? schemas[0]!;
+    tables.push({ schema, name, insert: add, update: change, delete: remove });
+  }
+  return tables;
+}
+
+/** Why an edit of `entity` couldn't be checked against its record's version, or undefined when it can. */
+async function versionProblem({ sql, schemas }: StartupCheck, entity: string): Promise<string | undefined> {
+  const name = snakeCase(entity);
+  const table = await findTable(sql, schemas, name);
+  if (!table?.ordinary) return `the login can use no table ${name} in ${schemas.join(', ')}`;
+  if (!(await canLockVersions(sql, table))) return `the table ${name} has no id uuid and version integer that the login can read, in rows it can lock`;
+  return undefined;
 }
 
 /** Runs the check. Rejects with a `StartupCheckError` or pg-tenant-guard's `TenantWallError`. */
 export async function checkDatabase(check: StartupCheck): Promise<void> {
   const limit = check.timeLimitMs ?? TIME_LIMIT_MS;
-  const named = check.connectionUrl === undefined ? undefined : openConnection(check.connectionUrl);
+  const { sql, schemas } = check;
   let expired = false;
-  /** Stops work still going when the time ran out from starting anything more. */
-  const goOn = () => {
+  /** Runs one part of the check, unless the time ran out during the one before. */
+  const part = async <T>(run: () => Promise<T>): Promise<T> => {
     if (expired) throw new Error('The startup check ran out of time.');
+    return run().catch((error: unknown) => {
+      throw poolFailed(error);
+    });
+  };
+  const refuseIf = (reason: StartupCheckFailure, why: string, problem: string | undefined) => {
+    if (problem) throw new StartupCheckError(reason, `${why}, but ${problem}.`);
   };
   const work = async () => {
-    const reason = named ? 'connection_failed' : 'pool_failed';
-    try {
-      await assertTenantWall(named ? named.sql : check.sql);
-    } catch (error) {
-      throw failed(reason, error);
-    }
-    goOn();
-    if (named) await proveSameDatabase(named, check.sql);
-    goOn();
-    if (!check.needsKeyTable) return;
-    let problem: string | undefined;
-    try {
-      problem = await keyTableProblem(check.sql, check.schemas);
-    } catch (error) {
-      throw failed('pool_failed', error);
-    }
-    if (problem) throw new StartupCheckError('key_table_unusable', `Mutations take idempotency keys, but ${problem}.`);
+    const tables = await part(() => sharedTables(check));
+    await part(() => assertTenantWall(sql, { sharedTables: tables }));
+    if (check.needsKeyTable) refuseIf('key_table_unusable', 'Mutations take idempotency keys', await part(() => keyTableProblem(sql, schemas)));
+    if (check.needsRunTable) refuseIf('run_table_unusable', 'Who runs each mutation is recorded', await part(() => runTableProblem(sql, schemas)));
+    for (const entity of check.edited) refuseIf('version_unreadable', `An operation edits entities.${entity}`, await part(() => versionProblem(check, entity)));
   };
   let timer: NodeJS.Timeout | undefined;
   const outOfTime = new Promise<never>((_, reject) => {
@@ -84,77 +93,5 @@ export async function checkDatabase(check: StartupCheck): Promise<void> {
     await Promise.race([work(), outOfTime]);
   } finally {
     clearTimeout(timer);
-    await named?.close();
-  }
-}
-
-interface NamedConnection {
-  readonly sql: Sql;
-  /** Whether the one connection has closed since it was opened. postgres.js would quietly open another. */
-  readonly broken: () => boolean;
-  readonly close: () => Promise<void>;
-}
-
-function openConnection(url: string): NamedConnection {
-  let closed = false;
-  try {
-    // postgres.js takes other text too, and would fill in a host of its own.
-    if (!/^postgres(?:ql)?:\/\//i.test(url)) throw new Error('not a postgres URL');
-    const sql = postgres(url, {
-      max: 1,
-      // It is opened once, so nothing may close it while it waits.
-      idle_timeout: 0,
-      max_lifetime: 0,
-      onnotice: () => {},
-      onclose: () => {
-        closed = true;
-      },
-    });
-    return { sql, broken: () => closed, close: () => sql.end({ timeout: 0 }).catch(() => {}) };
-  } catch {
-    // What postgres.js or the URL parser throws can quote the URL.
-    throw new StartupCheckError('connection_failed', 'The connectionUrl of wallCheck is not a valid postgres:// URL.');
-  }
-}
-
-/**
- * Proves that `pool` reaches the live database the named connection is on:
- * that connection holds an advisory lock on a key nobody else knows, and the
- * pool must find it taken. No replica, branch or other database shares it.
- */
-async function proveSameDatabase(named: NamedConnection, pool: Sql): Promise<void> {
-  const key = randomBytes(8).readBigInt64BE().toString();
-  const stillOpen = () => {
-    if (named.broken()) throw new StartupCheckError('connection_failed', 'The connection wallCheck names broke during the startup check.');
-  };
-  const askPool = async () => {
-    try {
-      return await pool.begin('read only', async (tx) => {
-        const [row] = await tx`select pg_catalog.pg_try_advisory_xact_lock(${key}::text::bigint)::text as free, session_user::text as login`;
-        return row;
-      });
-    } catch (error) {
-      throw failed('pool_failed', error);
-    }
-  };
-  try {
-    stillOpen();
-    await named.sql.begin('read only', async (tx) => {
-      const [mine] = await tx`select pg_catalog.pg_advisory_xact_lock(${key}::text::bigint)::text as locked, session_user::text as login`;
-      stillOpen();
-      const theirs = await askPool();
-      // The lock has been held without a break until here, so the answer means what it says.
-      await tx`select 1 as held`;
-      stillOpen();
-      if (theirs?.['free'] === 'true') {
-        throw new StartupCheckError('different_database', 'The connection wallCheck names and sql do not reach the same live database, so the check says nothing about the one the service would use.');
-      }
-      if (theirs?.['free'] !== 'false') throw new StartupCheckError('pool_failed', "The service's pool, sql, gave no answer about the lock.");
-      if (typeof mine?.['login'] !== 'string' || mine['login'] !== theirs['login']) {
-        throw new StartupCheckError('different_login', 'The connection wallCheck names and sql log in as different users, so the check says nothing about the login the service would use.');
-      }
-    });
-  } catch (error) {
-    throw failed('connection_failed', error);
   }
 }

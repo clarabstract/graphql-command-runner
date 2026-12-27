@@ -82,7 +82,8 @@ const notAboutHandlers = (p: { check: ServiceCheck }) => !p.check.startsWith('ha
  */
 async function refused(definition: ServiceDefinition, expected: readonly Pair[], extra: Partial<CommandRunnerOptions> = {}) {
   const { error, runner } = await tryStart(definition, extra);
-  assert.equal(runner, undefined, 'the runner started');
+  // Not `equal`: a failure would print the whole runner.
+  assert.ok(!runner, 'the runner started');
   assert.ok(error);
   assert.deepEqual(pairsOf(error.problems), expectedPairs(expected));
   assert.ok(error.problems.length >= 1);
@@ -96,8 +97,8 @@ async function refused(definition: ServiceDefinition, expected: readonly Pair[],
 }
 
 const pickDefinition = (extra: Partial<CommandRunnerOptions>): Partial<ServiceDefinition> => {
-  const { name, schema, entitySpecs, documents } = extra;
-  return { ...(name === undefined ? {} : { name }), ...(schema === undefined ? {} : { schema }), ...(entitySpecs === undefined ? {} : { entitySpecs }), ...(documents === undefined ? {} : { documents }) };
+  const { name, schema, entitySpecs } = extra;
+  return { ...(name === undefined ? {} : { name }), ...(schema === undefined ? {} : { schema }), ...(entitySpecs === undefined ? {} : { entitySpecs }) };
 };
 
 /** The definition starts as a runner, and is described. */
@@ -116,7 +117,7 @@ describe('the service name', () => {
     for (const name of ['media-wishlist', 'a', 'notes', 'a1', 'a-1', 'a1-2b', 'room-booking-2']) {
       const runner = await accepted({ ...schemaOf(schema), name });
       assert.equal(runner.service.name, name);
-      assert.deepEqual(runner.service.scopes, { read: `${name}:read`, write: `${name}:write` });
+      assert.deepEqual(runner.service.scopes, { read: `${name}:read`, write: `${name}:write`, admin: `${name}:admin` });
     }
   });
 
@@ -325,7 +326,6 @@ describe('several problems at once', () => {
         entitySpecs: [
           'entity: item\ndescription: An item.\nlabel: "{properties.title}"\nproperties:\n  title:\n    type: short-text\n    sensitivity: secret\n',
         ],
-        documents: { broken: '{ nothing }' },
       },
       [
         ['service_name_invalid', '1bad'],
@@ -335,7 +335,6 @@ describe('several problems at once', () => {
         ['argument_name_reserved', 'items.tenant'],
         ['default_value_invalid', 'items.id'],
         ['root_type_returned', 'Odd.q'],
-        ['document_refused', 'broken'],
         ['object_type_without_spec', 'Plain'],
         ['object_type_without_spec', 'Odd'],
         ['entity_field_without_property', 'Item.secret'],
@@ -711,11 +710,13 @@ describe('response_document_too_large', () => {
     return schemaOf(`type Wide @spec(path: "value-types.wide") { ${names} } type Outer @spec(path: "value-types.outer") { ${outer} } type Query { one: Wide ${R} several: Outer ${R} }`);
   };
 
-  it('refuses a document with more tokens than 10000, by one type with many fields or by several used together', async () => {
-    await accepted(wide(5000, 1));
+  it('refuses a document with more than 500 fields, by one type with many or by several used together', async () => {
+    // The operation is a field too, and so is each use of Wide in Outer.
+    await accepted(wide(498, 1));
+    await refused(wide(499, 1), [['response_document_too_large', 'several']]);
+    await refused(wide(500, 1), [['response_document_too_large', 'one'], ['response_document_too_large', 'several']]);
+    await refused(wide(300, 2), [['response_document_too_large', 'several']]);
     await refused(wide(10500, 1), [['response_document_too_large', 'one'], ['response_document_too_large', 'several']]);
-    // Each use of Wide is under the limit; together they are over it.
-    await refused(wide(6000, 2), [['response_document_too_large', 'several']]);
   });
 
   it('finishes a schema whose value types fan out exponentially in well under a second', async () => {
@@ -734,93 +735,5 @@ describe('response_document_too_large', () => {
       const took = performance.now() - started;
       assert.ok(took < 500, `${levels} levels of ${width} took ${Math.round(took)} ms`);
     }
-  });
-});
-
-describe('document_refused', () => {
-  const schema = `type Item @spec(path: "entities.item") { id: ID! title: String! room: Room }
-    type Room @spec(path: "entities.room") { id: ID! name: String! }
-    type Query { item(id: ID!, day: Date): Item ${R} items(ids: [ID!]): [Item!]! ${R} room: Room ${R} }
-    type Mutation { rename(id: ID!, title: String!): Item ${W} }`;
-  const entities = { item: ['title', 'room'], room: ['name'] };
-  const withDocuments = (documents: { readonly [name: string]: string }): ServiceDefinition => ({ ...schemaOf(schema, entities), documents });
-  const id = newWireId();
-
-  it('starts with the documents it is given, each checked as execute would', async () => {
-    const documents = {
-      one: `query One { item(id: "${id}") { id title } }`,
-      link: `{ items { room { id } } }`,
-      typename: `{ items { room { __typename id } } }`,
-      mutation: `mutation { rename(id: "${id}", title: "t") { id } }`,
-      introspection: `{ __schema { queryType { name } } }`,
-      variable: `query ($id: ID!) { item(id: $id) { title } }`,
-      renamedSame: `{ items { t: title } }`,
-      renamedInFragments: `{ items { t: title ...F } } fragment F on Item { t: title }`,
-    };
-    await accepted(withDocuments(documents));
-  });
-
-  it('refuses a document that fails validation, by its name', async () => {
-    await refused(withDocuments({ ok: '{ items { id } }', unknownField: '{ nothing }', unknownArgument: '{ items(first: 1) { id } }', noSelection: '{ items }' }), [
-      ['document_refused', 'unknownField'],
-      ['document_refused', 'unknownArgument'],
-      ['document_refused', 'noSelection'],
-    ]);
-  });
-
-  it('refuses a document that does not parse, has two operations or two root fields', async () => {
-    await refused(withDocuments({ broken: '{ items { id ', two: '{ items { id } } { items { id } }', fields: '{ items { id } item(id: "' + id + '") { id } }', empty: '' }), [
-      ['document_refused', 'broken'],
-      ['document_refused', 'two'],
-      ['document_refused', 'fields'],
-      ['document_refused', 'empty'],
-    ]);
-  });
-
-  it('refuses a document that selects past a link', async () => {
-    await refused(withDocuments({ past: '{ items { room { name } } }', alias: '{ items { room { id name } } }', fragment: '{ items { ...F } } fragment F on Item { room { name } }' }), [
-      ['document_refused', 'past'],
-      ['document_refused', 'alias'],
-      ['document_refused', 'fragment'],
-    ]);
-  });
-
-  it('refuses a document with a malformed value written in it, whoever sent it', async () => {
-    await refused(
-      withDocuments({
-        id: '{ item(id: "not-an-id") { id } }',
-        uuid: '{ item(id: "01890a5d-ac96-774b-bcb8-0123456789ab") { id } }',
-        number: '{ item(id: 5) { id } }',
-        date: `{ item(id: "${id}", day: "2025-02-30") { id } }`,
-        list: `{ items(ids: ["${id}", "x"]) { id } }`,
-        nul: `{ item(id: "${id}") { id } r: items { id } } mutation M { rename(id: "${id}", title: "a\\u0000b") { id } }`,
-        variableDefault: 'query ($id: ID = "x") { item(id: $id) { id } }',
-        mutationValue: 'mutation { rename(id: "x", title: "t") { id } }',
-      }),
-      [
-        ['document_refused', 'id'],
-        ['document_refused', 'uuid'],
-        ['document_refused', 'number'],
-        ['document_refused', 'date'],
-        ['document_refused', 'list'],
-        ['document_refused', 'nul'],
-        ['document_refused', 'variableDefault'],
-        ['document_refused', 'mutationValue'],
-      ],
-    );
-  });
-
-  it('refuses a document that gives one field of a type two response keys', async () => {
-    await refused(withDocuments({ twoKeys: '{ items { a: title b: title } }', mixed: '{ items { title ...F } } fragment F on Item { t: title }', fine: '{ items { t: title ...G } } fragment G on Item { t: title }' }), [
-      ['document_refused', 'twoKeys'],
-      ['document_refused', 'mixed'],
-    ]);
-  });
-
-  it('refuses a document over the limits', async () => {
-    await refused(withDocuments({ deep: `{ items { ${'... on Item { '.repeat(20)} id ${'}'.repeat(20)} } }`, tokens: `{ items { ${'id '.repeat(10100)} } }` }), [
-      ['document_refused', 'deep'],
-      ['document_refused', 'tokens'],
-    ]);
   });
 });

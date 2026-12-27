@@ -1,8 +1,10 @@
 // Step 1 of `execute`: whether a document may run at all, whoever sent it.
-// The same check is made of each generated and each registered document.
+// The same check is made of each generated document.
 import {
   GraphQLError,
   Kind,
+  NoFragmentCyclesRule,
+  NoUnusedFragmentsRule,
   TypeInfo,
   parse,
   specifiedRules,
@@ -69,6 +71,7 @@ export function checkDocument(schema: GraphQLSchema, text: unknown): CheckedDocu
     // The limits come first: they bound what every later check can cost.
     const deep = depthProblem(document);
     if (deep) return refused(deep, true);
+    if (hasTooManyFields(document)) return refused(`The document selects more than ${DOCUMENT_LIMITS.maxFields} fields.`, true);
     const several = oneOperationProblem(document);
     if (several) return refused(several);
     const definition = document.definitions.find((d) => d.kind === Kind.OPERATION_DEFINITION)!;
@@ -76,9 +79,12 @@ export function checkDocument(schema: GraphQLSchema, text: unknown): CheckedDocu
     if (!schema.getRootType(definition.operation) || definition.operation === 'subscription') {
       return refused(new GraphQLError(`The schema has no ${definition.operation} operations.`, { nodes: definition }));
     }
+    // First what `maxFields` can't see: a fragment that is never spread, or that leads back to itself. The rules after can cost the square of a document's fields.
+    const unbounded = validate(schema, document, [NoFragmentCyclesRule, NoUnusedFragmentsRule], { maxErrors: 10 });
+    if (unbounded.length > 0) return refused(unbounded);
     const invalid = validate(schema, document, specifiedRules, { maxErrors: 10 });
     if (invalid.length > 0) return refused(invalid);
-    const problem = linkProblem(schema, document) ?? fieldProblem(schema, document, definition);
+    const problem = linkProblem(schema, document) ?? valueProblem(schema, document, definition);
     if (problem) return refused(problem);
     return { document, definition, ...rootField(document, definition) };
   } catch (error) {
@@ -92,6 +98,33 @@ function fragmentsOf(document: DocumentNode): Map<string, FragmentDefinitionNode
   const fragments = new Map<string, FragmentDefinitionNode>();
   for (const d of document.definitions) if (d.kind === Kind.FRAGMENT_DEFINITION) fragments.set(d.name.value, d);
   return fragments;
+}
+
+/** Whether an operation of the document selects more than `maxFields` fields, as written, with a fragment's counted everywhere it is spread. */
+function hasTooManyFields(document: DocumentNode): boolean {
+  const over = DOCUMENT_LIMITS.maxFields + 1;
+  const fragments = fragmentsOf(document);
+  // Each fragment is counted once, up to the limit. While one is being counted it adds nothing, so a cycle ends.
+  const known = new Map<string, number>();
+  const fieldsIn = (set: SelectionSetNode): number => {
+    let count = 0;
+    for (const selection of set.selections) {
+      if (selection.kind === Kind.FRAGMENT_SPREAD) count += ofFragment(selection.name.value);
+      else count += (selection.kind === Kind.FIELD ? 1 : 0) + (selection.selectionSet ? fieldsIn(selection.selectionSet) : 0);
+      if (count >= over) return over;
+    }
+    return count;
+  };
+  const ofFragment = (name: string): number => {
+    const done = known.get(name);
+    if (done !== undefined) return done;
+    known.set(name, 0);
+    const fragment = fragments.get(name);
+    const count = fragment ? fieldsIn(fragment.selectionSet) : 0;
+    known.set(name, count);
+    return count;
+  };
+  return document.definitions.some((d) => d.kind === Kind.OPERATION_DEFINITION && fieldsIn(d.selectionSet) >= over);
 }
 
 /** Why a document nests too deeply, or undefined when it doesn't. A fragment's own selections count at the level it is spread on. */
@@ -144,15 +177,13 @@ function depthProblem(document: DocumentNode): string | undefined {
 }
 
 /**
- * Why a valid document is refused for one of its fields or values: a field of
- * one type has more than one response key, or a value isn't in wire form.
+ * Why a valid document is refused for one of its values, which isn't in wire form.
  */
-function fieldProblem(schema: GraphQLSchema, document: DocumentNode, definition: OperationDefinitionNode): GraphQLError | undefined {
+function valueProblem(schema: GraphQLSchema, document: DocumentNode, definition: OperationDefinitionNode): GraphQLError | undefined {
   let problem: GraphQLError | undefined;
-  const refuse = (message: string | undefined, node: FieldNode | ArgumentNode | VariableDefinitionNode) => {
+  const refuse = (message: string | undefined, node: ArgumentNode | VariableDefinitionNode) => {
     if (message) problem ??= new GraphQLError(message, { nodes: node });
   };
-  const responseKeys = new Map<string, string>();
   const defaults = new Map(definition.variableDefinitions?.map((v) => [v.variable.name.value, v.defaultValue]));
   const typeInfo = new TypeInfo(schema);
   visit(
@@ -161,13 +192,6 @@ function fieldProblem(schema: GraphQLSchema, document: DocumentNode, definition:
       VariableDefinition(node) {
         const type = typeFromAST(schema, node.type) as GraphQLInputType | undefined;
         if (type && node.defaultValue) refuse(literalProblem(type, node.defaultValue, `$${node.variable.name.value}`), node);
-      },
-      Field(node) {
-        const field = `${typeInfo.getParentType()?.name}.${node.name.value}`;
-        const key = node.alias?.value ?? node.name.value;
-        const other = responseKeys.get(field);
-        if (other !== undefined && other !== key) refuse(`A document gives each field of a type one response key; this one gives ${field} both ${other} and ${key}.`, node);
-        responseKeys.set(field, key);
       },
       Argument(node) {
         const type = typeInfo.getArgument()?.type;

@@ -8,7 +8,7 @@ schema {
 }
 
 enum Role {
-  MEMBER
+  MEMBER @chat
   ADMIN
 }
 
