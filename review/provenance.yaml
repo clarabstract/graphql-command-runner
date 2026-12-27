@@ -137,7 +137,8 @@ ServiceDefinition:
     several records sends each ID again with its version, as a RecordVersion"
   specialist-review:
     specialist: security
-    decision: "2026-12-27: @notNewValue on an ID also says that the handler
+    decision: "2026-12-27: written-by's nobody is no role and its everyone is
+      pg-tenant-guard's 'everyone'. Earlier: 2026-12-27: @notNewValue on an ID also says that the handler
       does not change the record it names. Shared records are approved as
       written. Earlier: 2026-12-26, roles, edits and who ran what: approved, with
       @notNewValue tied to the record the operation acts on."
@@ -291,10 +292,13 @@ ServiceCheck:
     every tenant reads doesn't let make that change is refused at the start;
     so is a second ID of the same kind of record beside the one or the list
     being changed, even with @notNewValue, a spec that names a role the
-    service doesn't have, and a shared record that links to a tenant's own
+    service doesn't have, a shared record that links to a tenant's own, and a
+    spec that says who may write such records in a way the format doesn't allow
   specialist-review:
     specialist: security
-    decision: "2026-12-27, edits of several records: a mutation that changes
+    decision: "2026-12-27, the released format for shared records: belongs-to
+      and written-by are never read leniently, and anything the format does not
+      allow in them stops the start. Earlier: 2026-12-27, edits of several records: a mutation that changes
       a property and takes any other ID that refers to the same entity, beside
       the record or list it acts on, is refused, and @notNewValue on it is not
       enough. The checks on shared records are approved as written. Earlier:
