@@ -428,6 +428,31 @@ describe('the runner against Postgres', () => {
       assert.deepEqual((await bodies(alice)).filter((body: string) => body === 'has the connection'), []);
     });
 
+    it('never loses the writes of an ok call when it is a tx.rollback() that comes late', async () => {
+      await onOneConnection({}, async (start) => {
+        let turns = 0;
+        const seen = new Set<string>();
+        const runner = await start({
+          touchNote,
+          ...addWith((tx) => {
+            const wait = turns;
+            // Called a growing number of event-loop turns later, so that some land in each step after the handler settles.
+            void (async () => {
+              for (let i = 0; i <= wait; i++) await new Promise((resolve) => setImmediate(resolve));
+              await tx.rollback();
+            })().catch(() => {});
+          }),
+        });
+        for (; turns < 60; turns++) {
+          const body = `late rollback ${turns}`;
+          const { outcome } = await runner.execute({ document: ADD, variables: { body }, caller: alice });
+          seen.add(outcome);
+          assert.equal(await notes.stored(body), outcome === 'ok' ? 1 : 0);
+        }
+        assert.deepEqual([...seen].sort(), ['internal', 'ok']);
+      });
+    });
+
     it("never runs in another tenant's transaction, over 300 calls that each leave a loop running", async () => {
       const ends: unknown[] = [];
       let wrong = 0;

@@ -1,0 +1,565 @@
+{
+  "version": 1,
+  "reviewer": "clara",
+  "skill": "spec-component",
+  "scope": "graphql-command-runner",
+  "rated": "2026-12-25",
+  "items": {
+    "OUTCOME_CODES": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "Accepted before the replan; the tenant-refusal wording and the before-body MCP rule came after, with only the MCP narrowing decided by the specialist"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "The plan already makes malformed tenant names bad input; the open overlap with notAllowed is wording the agent itself flagged"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "A wire contract on five surfaces, but callers branch on type names and the code is coarse"
+        },
+        "leverage": {
+          "value": "high",
+          "why": "Whether a caller gets 400 or 403 for a tenant refusal is functionality, always the reviewer's"
+        }
+      },
+      "specialist": null,
+      "level": "maybe",
+      "route": "reviewer",
+      "step": 4
+    },
+    "DOCUMENT_LIMITS": {
+      "factors": {
+        "decided": {
+          "value": "no",
+          "origin": "own",
+          "why": "No decision recorded for the two numbers"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "The security specialist measured cost against these limits and fixed it by another rule, leaving them as they are"
+        },
+        "impact": {
+          "value": "low",
+          "why": "Two constants, easy to loosen later"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "No product or usability choice; only affects unusually large documents"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "IDEMPOTENCY_KEY_TABLE_SQL": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "Accepted in answers.yaml (not yet a told entry in provenance) by the reviewer, and its text hasn't changed since"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Nothing added since the accept"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "A table in every service database; changing it later needs a migration in each one"
+        },
+        "leverage": {
+          "value": "medium",
+          "why": "General architecture, but already accepted"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "Caller": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "Accepted in answers.yaml (not yet a told entry in provenance) before the replan; everything added since comes from the plan's ownership change or conditions F1 to F5 and the specialist's role fix"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Each added sentence traces to the plan or a specialist condition"
+        },
+        "impact": {
+          "value": "high",
+          "why": "The identity input of every call, shared with the token check"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "Its open questions were settled by the plan and the security specialist"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "BadInputError": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "from-solution",
+          "requirements": [
+            "framework-runtime:requirements.errors.codes-per-surface"
+          ],
+          "why": "Restates the bad-input requirement and adds that the message reaches the caller as written"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "The added part is the obvious way to carry a refusal message"
+        },
+        "impact": {
+          "value": "low",
+          "why": "A small class, easy to change"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "No product choice beyond what the requirement says"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "newId": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "from-solution",
+          "requirements": [
+            "framework-runtime:requirements.values.wire-forms"
+          ],
+          "why": "Follows the ID requirement and the plan's UUIDv7 choice; adds per-process ordering and millisecond ordering across processes"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "The ordering guarantees are what UUIDv7 gives"
+        },
+        "impact": {
+          "value": "low",
+          "why": "A helper whose guarantees can be tightened later"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "Mechanical detail outside the reviewer's areas"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "ServiceDefinition": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "The label follows the requirement; moving the pinned spec formats from v0.3 to v0.5 is the agent's"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "The pins move together to the version that defines the label"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "Every service author writes against the pinned formats"
+        },
+        "leverage": {
+          "value": "medium",
+          "why": "Which format version the framework follows is general architecture, already implied by the plan's label"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "ServiceDescription": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "Entities are required by the plan; the list of types and what it leaves out are the agent's"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Both additions match what the plan says the runner describes"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "The admin UI builds on it, and it is the framework's own consumer"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "Two added lists whose contents are rated on their own items"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "describeService": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "Label and admin statements are required; how the description states what a label needs is the agent's"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "The promise now stops at the label's own properties and says a linked label takes another read"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "The admin UI relies on what this says it is given"
+        },
+        "leverage": {
+          "value": "medium",
+          "why": "The substance of what counts as returned is the label check, rated on ServiceCheck"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "ServiceCheck": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "Refusing a missing or unreturned label is required; what counts as returned and the stricter spec checks are the agent's"
+        },
+        "uncertainty": {
+          "value": "medium",
+          "why": "A linked part passes with only an ID and nothing checks the linked record can be read; open findings show other checks undecided"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "Decides which services start; loosening is easy, tightening later breaks services"
+        },
+        "leverage": {
+          "value": "high",
+          "why": "What makes a label usable, and what else stops a service starting, is functionality for authors and admin users"
+        }
+      },
+      "specialist": null,
+      "level": "review",
+      "route": "reviewer",
+      "step": 3
+    },
+    "ServiceDefinitionError": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "The text was approved; the only change is a reference tag for the label requirement"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "The tag matches the new label checks"
+        },
+        "impact": {
+          "value": "low",
+          "why": "A traceability tag, easy to change"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "No product choice"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "StartupCheckError": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "Accepted in answers.yaml (not yet a told entry in provenance) by the reviewer, and its text hasn't changed since"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Nothing added since the accept"
+        },
+        "impact": {
+          "value": "low",
+          "why": "Reason names and a timeout are easy to change"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "Startup diagnostics, outside the reviewer's areas"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "FailureRecord": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "specialist",
+          "why": "The specialist decided the fields and limits; the only change drops a code the runner can no longer log"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "The code belonged to the 5-second wait that the 2026-12-25 decision removed"
+        },
+        "impact": {
+          "value": "low",
+          "why": "One value fewer in a log record, easy to restore"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "A specialist that decides alone covered the item"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "CommandRunnerOptions": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "Accepted in answers.yaml (not yet a told entry in provenance) before the replan; the handler additions since come from the plan's page-size line, G1, F6 and the ended-transaction decision"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Each addition traces to the plan or a specialist decision"
+        },
+        "impact": {
+          "value": "high",
+          "why": "Every handler of every service is written against this"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "The page-size question that kept it open is now the plan's"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "CommandRunner": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "The security specialist, which decides alone, approved dropping the runner's refusal and wait, and accepted the late-query window as documented"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "The changed text states what a late or unwaited query can do, and the specialist accepted exactly that"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "Every handler relies on it; restoring a runner-side wait or refusal later is compatible but is runtime work"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "A specialist that decides alone covered the changed part"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "createCommandRunner": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "The security specialist, which decides alone, made both login timeouts a must and had the text say what neither ends"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "The duty, that the runner does not check it, and what neither timeout ends are all stated"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "A login without the timeouts leaves a stuck handler holding its connection; a startup check added later would stop such services"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "A specialist that decides alone covered the changed part"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "SpecItem": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "The requirements ask for entity data to be given out; the six kinds of reference and their spec-key naming are the agent's"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "The kinds follow what an entity spec holds; rules and definitions are deliberately left out and read as null"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "Every reference in the description uses it, and a new kind later breaks code that handles each one"
+        },
+        "leverage": {
+          "value": "medium",
+          "why": "Shape of a data contract between the framework's own parts; no user-facing choice"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "LabelPart": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "The plan has the label as text with properties in it; splitting it into text and property parts is the agent's"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Two kinds cover text and properties, and a link is marked on the property part"
+        },
+        "impact": {
+          "value": "low",
+          "why": "Read only by the framework's own parts and easy to extend"
+        },
+        "leverage": {
+          "value": "medium",
+          "why": "Contract shape only; how a label reads comes from the entity spec format"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "EntityLabel": {
+      "factors": {
+        "decided": {
+          "value": "yes",
+          "origin": "specialist",
+          "why": "The security specialist, which decides alone, approved the item with exact wording now in the contract"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Handling, audience and linked-label marking are stated, and what the runner does not enforce is said"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "Whatever shows or logs a label must follow these conditions"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "Covered by the security specialist"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 1
+    },
+    "EntityDescription": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "Security settled the plain-text and signed-in rules; the plan asks for the contents, and the field shapes are the agent's"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Fields mirror the entity spec, and what is left out is said"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "The admin UI builds on the shape, and adding fields later is compatible"
+        },
+        "leverage": {
+          "value": "medium",
+          "why": "Data contract that follows the entity spec format; no user-facing choice left"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "TypeDescription": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "The plan asks what each type, field and enum value refers to; the matching rules by path and by name are the agent's"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Each rule is stated, and anything unmatched is null"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "The admin UI depends on the matching, though the rules can be widened later"
+        },
+        "leverage": {
+          "value": "medium",
+          "why": "Mechanism for reading the schema, within general architecture, with no user-facing choice"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "OperationDescription": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "The plan asks what each operation refers to; leaving out which argument names the record is the agent's"
+        },
+        "uncertainty": {
+          "value": "medium",
+          "why": "Saying nothing about which argument identifies the record is a choice with a reasonable alternative: the runner working it out"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "Decides how much the admin UI must work out to offer operations on a record; fields can be added later"
+        },
+        "leverage": {
+          "value": "medium",
+          "why": "The split between runner and admin UI is architecture; what people are offered is settled by the requirement"
+        }
+      },
+      "specialist": null,
+      "level": "maybe",
+      "route": "reviewer",
+      "step": 3
+    }
+  }
+}

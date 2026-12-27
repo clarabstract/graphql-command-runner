@@ -1,0 +1,212 @@
+# Requirement statements of the framework-runtime solution, as its
+# statement script prints them. Statements only, never cases.
+admin:
+  actions-on-records: >
+    Wherever the admin page lists records, each one offers the
+    operations that act on it, with the record's ID already filled
+    in. An operation that moves a record out of a state it isn't in
+    isn't offered on it. If an operation on a record is refused, the
+    page reads that record's list again, so a change somebody else
+    made shows, and only what fits the record now is offered. Where
+    the schema and entity specs don't say which record an operation
+    acts on, the operation still has its own form, and the person
+    types the ID.
+  generated-from-contract: >
+    A service has an admin page at its own address, where a
+    signed-in person can run by hand every operation their roles and
+    scopes allow, and is offered no other. The service's author
+    writes nothing for it: what it shows comes from the service's
+    schema and entity specs, and follows them when they change. It
+    adds nothing a caller couldn't do otherwise: a change no
+    operation makes can't be made there either. A service can turn
+    the page off, and has none where GraphQL is off.
+auth:
+  caller-from-token: >
+    The caller's user, tenant and roles come only from the token.
+    The user is the internal user ID the token carries, never the
+    provider's own subject, and a token that carries none is refused
+    as unauthenticated, whatever else it holds: that is checked
+    first. A request may name the tenant it is for, and runs only if
+    the token lists the caller in that tenant. Every surface takes
+    the name in the request's Tenant-Id header. An MCP client often
+    can't set a header, so over MCP the tenant argument of a tool
+    call names it just as well. Nothing else in a request picks the
+    tenant. A request that names none runs in the tenant the token
+    marks as the default, or in its only tenant; if the token lists
+    several and marks none, the call is refused as bad input. A
+    tenant the token lists twice, in different letter case, counts
+    as not listed. What is left is then never taken as the only
+    tenant: a request that names none, with no default marked, is
+    refused as bad input. A token that carries a user but lists no
+    tenant, or marks a default it doesn't list, is refused as not
+    allowed. The caller's roles are those the token lists for that
+    tenant that the service's schema declares. Any other role name
+    is dropped, whatever it looks like, and never makes the token
+    invalid. Roles that aren't given as a list count as none for
+    that tenant.
+  roles-allowed: >
+    An operation runs only for a caller who holds, in the request's
+    tenant, one of the roles the operation allows. Anyone else is
+    refused as not allowed on every surface, and nothing changes. An
+    operation that allows no roles at all stops the service from
+    starting.
+  scope-by-effect: >
+    A query needs the service's read scope, and a mutation needs its
+    write scope, whether it writes or destroys. A scope is named
+    after the service: its name, a colon, then read or write.
+    Neither implies the other, and a scope counts only when the
+    token grants exactly that name. A call without the scope it
+    needs is refused as not allowed, whatever the caller's roles,
+    and changes nothing. Over MCP that refusal is the challenge that
+    names the missing scope.
+author:
+  entity-label: >
+    Every entity spec says how a person would recognise one of its
+    records: a label, written as text with the record's own
+    properties in it. The runtime gives the label out with the rest
+    of what it says about an entity, so anything that has to name a
+    record can. A service with an entity that has no label, or whose
+    label needs a property the schema doesn't return, doesn't start.
+  reserved-argument-names: >
+    The argument names the framework adds to operations,
+    idempotencyKey and tenant, are reserved. A service whose schema
+    gives an operation an argument of either name refuses to start,
+    naming the operation and the argument, whichever surfaces it
+    turns off.
+  schema-and-handlers: >
+    A service author writes only a GraphQL schema, entity specs, one
+    handler per operation, the SQL migrations for the service's own
+    tables, and the few lines that put these together and start the
+    service. Migrations name no login and leave out the runtime's
+    tables. Code generated from the schema is passed on as it was
+    generated. The service serves every operation on GraphQL, MCP,
+    REST, JSON-RPC and Connect, less any surface the service turns
+    off. A service whose operations and handlers don't match one to
+    one refuses to start and names every mismatch.
+deploy:
+  one-run-from-code: >
+    The owner puts a service built on the runtime online, sign-in
+    and database included, with one run that reads what it needs
+    from the service itself. The owner doesn't copy a name, scope,
+    role or address from one place to another by hand, and the
+    service answers a signed-in caller when the run ends; one that
+    takes its tenancy groups from the membership service answers
+    whoever the owner has let into it by then. Running it again with
+    nothing changed changes nothing.
+errors:
+  codes-per-surface: >
+    Each outcome of a call comes out with the code one table gives
+    for its surface, and a declared error also carries its type name
+    and its fields in the body on every surface. A caller branches
+    on the type name, which is the same everywhere; the code is only
+    coarse. Over GraphQL a declared error, NotFound included, has no
+    code at all, only its type name in the payload's errors. An
+    unexpected failure has a row in the table like any other
+    outcome. A handler can refuse its arguments as bad input, which
+    comes out with the bad-input code and keeps nothing it wrote. A
+    request a surface can't take at all, by its method, its media
+    type or what the caller will accept back, is bad input too, sent
+    with the HTTP status that names the reason. Over MCP, bad input
+    and not allowed are tool errors when they answer a tool call.
+    When the caller, or the tenant they name, is refused on any
+    other request, or before the body is read, the answer is HTTP
+    400 for bad input and 403 for not allowed instead, with no login
+    challenge. A caller who has yet to name a tenant isn't refused
+    there: only a tool call that names none is.
+  no-internals: >
+    A failure nobody declared, such as a bug, a database error or a
+    timeout, reaches the caller on every surface as a generic
+    internal error with no stack trace, SQL, constraint name or
+    stored value in it. The server's log records it with enough to
+    find the cause, and never any part of the caller's token.
+graphql:
+  links-are-ids: >
+    Over GraphQL a link from one entity to another gives only the
+    linked entity's ID, as it does on every other surface. A
+    document that selects any other field of a linked entity is
+    refused as bad input before any of it runs, and a service given
+    such a document to register refuses to start. A handler may
+    return a link as the bare ID or as the whole linked entity; the
+    caller gets the ID either way.
+  one-operation-per-document: >
+    A document runs exactly one operation. One that names more than
+    one root field, the same field under several aliases included,
+    is refused as bad input before any of it runs, and a service
+    given such a document to register refuses to start. So is a
+    document too large or too deeply nested to check.
+idempotency:
+  retry-returns-first-result: >
+    Every mutation the schema doesn't declare idempotent takes an
+    optional idempotency key, on every surface. A repeat of a keyed
+    call by the same user in the same tenant, with the same key and
+    the same arguments, is checked like any other call and then runs
+    nothing and returns the first call's result. The same key with
+    other arguments, or on another operation, is refused as bad
+    input. Only a call that committed is remembered, so one that
+    ended in an error runs again. Two calls with the same key at
+    once run the operation once, and both get its result. What is
+    remembered is walled off by tenant like any other tenant data.
+responses:
+  same-everywhere: >
+    REST, JSON-RPC, Connect and the generated MCP tools return the
+    same fields for an operation, chosen from the schema by one
+    rule. Scalars and enums are included, and so are value types, in
+    full. An entity the operation returns, directly or inside its
+    payload, page or error, is included in full. A link from that
+    entity to another entity is that entity's ID, and a list of
+    links is a list of IDs. Over Connect each of those IDs sits in a
+    message of its own, so the contract can later grow without
+    breaking; everywhere else it is the bare ID.
+  unsupported-shapes-refused: >
+    A service whose generated response for some operation would hold
+    a shape that not every surface can carry faithfully refuses to
+    start, naming the operation and the field: a union or an
+    interface other than the payload's declared errors, a list of
+    lists, a list whose items may be null, or a field that takes
+    arguments. So does a service with any field that returns the
+    schema's own query or mutation type, since one document could
+    then run several operations.
+tenancy:
+  caller-in-transaction: >
+    Inside every operation's transaction, the database can read the
+    caller's tenant, user and roles, so a policy finer than the
+    tenant can be added to a table without changing any handler.
+    Nothing of one caller, or of what their operation left on the
+    connection, is there for the next caller who is given the same
+    connection.
+  one-tenant-per-operation: >
+    An operation sees and changes only the rows of the tenant its
+    request is for, on every surface, even when its handler's SQL
+    forgets the tenant altogether. Handlers are trusted: this guards
+    against their mistakes, not against SQL written to get round it.
+  privileged-login-refused: >
+    A service doesn't start with a database login the tenant wall
+    doesn't hold, such as one that owns the tables or is exempt from
+    row-level security. Every operation would then see every
+    tenant's rows, and nothing would show it. The refusal says which
+    login and why.
+  unguarded-table-refused: >
+    A table that holds tenants' rows isn't served unless the wall is
+    really on it. A service author's slip, such as a policy that was
+    never forced, a key that leaves out the tenant, or a view or
+    copy that sidesteps the policy, stops the service before it
+    serves anything, naming the table and the slip, where it would
+    otherwise quietly show one household another's rows.
+transactions:
+  all-or-nothing: >
+    Everything one operation writes commits together. If the
+    operation returns a declared error or fails in any other way,
+    none of its writes remain.
+  reads-cannot-write: >
+    An operation the schema declares as a query can't change
+    anything, even when its handler tries to.
+values:
+  wire-forms: >
+    IDs, dates, date-times and decimals each travel in one text form
+    on every surface. An ID is 26 lowercase Crockford base32
+    characters, and uppercase is accepted on the way in. A date is
+    YYYY-MM-DD, a date-time is an RFC 3339 timestamp with an offset
+    and comes back in UTC, and a decimal is a plain decimal string
+    with no exponent. Anything malformed is refused as bad input,
+    and a well-formed ID that matches nothing is not found. New IDs
+    sort in the order their records were created.

@@ -1,0 +1,180 @@
+format: https://github.com/clarabstract/solution-planner/blob/v0.3/references/solution-spec-format.md
+solution: framework-runtime
+
+components:
+  graphql-command-runner:
+    kind: library
+    action: build
+    purpose: >
+      Runs each operation of a service's schema through its handler
+      in one tenant-scoped transaction
+    owns:
+      - matching handlers to operations one to one
+      - the one in-process execution path every surface uses
+      - the framework's declarations, as plain data for the adapters
+      - one transaction per operation, and which ones are read-only
+      - rolling back on any error, declared or not
+      - the idempotency key on each mutation not declared idempotent
+      - remembering each keyed result in its operation's transaction
+      - the key table's definition, walled off by tenant
+      - checking a keyed repeat like any first call
+      - the argument names the framework reserves
+      - one operation per document, sent or registered
+      - a handler's way to refuse its arguments as bad input
+      - checking the caller's roles and scopes before a handler runs
+      - dropping roles the schema doesn't declare
+      - the shape of the caller it runs an operation for
+      - declared errors as the payload's error list
+      - the wire forms of IDs and the framework's scalars
+      - the generated response for each operation
+      - that response as a plain result, each link as its ID
+      - taking a link from a handler as an ID or a whole entity
+      - refusing a document that reads past a link's ID
+      - refusing a document too large or too deep to check
+      - a service's schema and operations, with no database and no way
+        to run one
+      - each entity's properties, lifecycles and label, as plain data
+        from its entity spec, and which of them each type, field, enum
+        value and operation in the schema refers to
+      - refusing a service with an entity that has no label, or one
+        the schema returns too little to fill in
+      - when an empty result means not found
+      - refusing response shapes not every surface can carry
+      - the table of each outcome's code on each surface
+      - hiding the details of unexpected failures
+      - running the startup wall check on a connection its caller
+        names, or on its own pool if its caller names none
+      - refusing to start if a named connection is undefined, blank,
+        fails or times out, without trying its own pool instead
+      - proving, before the check can pass, that its handlers reach
+        the database the check ran on, under the same login
+      - refusing a service with sensitive or secret properties
+      - handing out nothing that can run an operation until the check
+        passes
+      - the scope names a service's operations need
+    does-not:
+      - read HTTP requests
+      - verify tokens
+      - speak any surface's protocol
+      - write or migrate the database schema
+      - choose a page size a caller leaves out, or cap one a caller
+        asks for; the handler does both
+    requirements:
+      - requirements.author.schema-and-handlers
+      - requirements.author.entity-label
+      - requirements.author.reserved-argument-names
+      - requirements.tenancy.one-tenant-per-operation
+      - requirements.tenancy.caller-in-transaction
+      - requirements.transactions.all-or-nothing
+      - requirements.idempotency.retry-returns-first-result
+      - requirements.transactions.reads-cannot-write
+      - requirements.graphql.one-operation-per-document
+      - requirements.graphql.links-are-ids
+      - requirements.auth.caller-from-token
+      - requirements.auth.roles-allowed
+      - requirements.auth.scope-by-effect
+      - requirements.errors.codes-per-surface
+      - requirements.errors.no-internals
+      - requirements.values.wire-forms
+      - requirements.responses.same-everywhere
+      - requirements.responses.unsupported-shapes-refused
+      - requirements.tenancy.unguarded-table-refused
+      - requirements.tenancy.privileged-login-refused
+      - requirements.deploy.one-run-from-code
+      - requirements.admin.generated-from-contract
+      - requirements.admin.actions-on-records
+    why-separate: >
+      Every surface depends on it and none of their protocols does,
+      so it changes at its own rate and is tested without HTTP
+
+connections:
+  host-runs-operations:
+    from: components.service-surfaces-host
+    to: components.graphql-command-runner
+    uses:
+      - prepare a service from its schema and handlers
+      - run the startup wall check on a direct connection
+      - describe a service's operations, roles and scopes
+    contract-owner: components.graphql-command-runner
+  runner-reads-entity-specs:
+    from: components.graphql-command-runner
+    to: components.spec-component
+    uses: [the entity spec format, the label's form included]
+    contract-owner: components.spec-component
+  admin-ui-reads-service:
+    from: components.admin-ui-surface
+    to: components.graphql-command-runner
+    uses:
+      - describe a service's operations, roles and scopes
+      - get each operation's generated response document
+      - get each entity's properties, lifecycles and label, and what
+        in the schema refers to them
+    contract-owner: components.graphql-command-runner
+  graphql-runs-operations:
+    from: components.graphql-surface
+    to: components.graphql-command-runner
+    uses:
+      - run an operation document for a caller
+      - get an outcome's code for this surface
+    contract-owner: components.graphql-command-runner
+  connect-runs-operations:
+    from: components.connect-surface
+    to: components.graphql-command-runner
+    uses:
+      - get each operation's generated response document
+      - run an operation document for a caller
+      - get an outcome's code for this surface
+    contract-owner: components.graphql-command-runner
+  mcp-runs-operations:
+    from: components.mcp-tools-surface
+    to: components.graphql-command-runner
+    uses:
+      - get each operation's generated response document
+      - run an operation document for a caller
+      - get an outcome's code for this surface
+    contract-owner: components.graphql-command-runner
+  rest-runs-operations:
+    from: components.rest-surface
+    to: components.graphql-command-runner
+    uses:
+      - get each operation's generated response document
+      - run an operation document for a caller
+      - get an outcome's code for this surface
+    contract-owner: components.graphql-command-runner
+  jsonrpc-runs-operations:
+    from: components.jsonrpc-surface
+    to: components.graphql-command-runner
+    uses:
+      - get each operation's generated response document
+      - run an operation document for a caller
+      - get an outcome's code for this surface
+    contract-owner: components.graphql-command-runner
+  runner-scopes-transactions:
+    from: components.graphql-command-runner
+    to: components.pg-tenant-guard
+    uses:
+      - open a transaction for one tenant, user and role
+      - ask for a read-only one
+      - check the tenant tables and the login at startup
+    contract-owner: components.pg-tenant-guard
+  auth-follows-caller-shape:
+    from: components.jwt-tenant-auth
+    to: components.graphql-command-runner
+    uses:
+      - the shape of a caller, with IDs in wire form and with roles
+        and scopes always lists
+    contract-owner: components.graphql-command-runner
+  setup-makes-key-table:
+    from: components.service-deployment-setup
+    to: components.graphql-command-runner
+    uses:
+      - the SQL that makes the key table
+      - the rights the service's login needs on it
+    contract-owner: components.graphql-command-runner
+  runner-keeps-keys-in-postgres:
+    from: components.graphql-command-runner
+    to: components.postgres
+    uses:
+      - its own pool of connections
+      - the key table, inside each operation's transaction
+    contract-owner: components.postgres

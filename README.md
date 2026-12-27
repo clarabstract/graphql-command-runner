@@ -265,11 +265,13 @@ A handler is called with `{ args, tx, caller }`.
   `internal`, and what it wrote may remain. To carry on after a failed query,
   run that query in `tx.savepoint()`. Wait for every query. One sent and not
   waited for still runs before the call ends, and if it fails, so does an `ok`
-  call, or one that found nothing. One sent after the handler has settled may run in the same call until
-  its transaction ends, too late for the runner's checks: a `COMMIT` sent then
-  can leave writes behind, and a `tx.rollback()` can leave an `ok` call with
-  nothing written. After that every query sent through its `tx` is refused,
-  usually with `UNSAFE_TRANSACTION`, so none reaches another call's
+  call, or one that found nothing. One sent after the handler has settled may
+  run in the same call until its transaction ends, too late for the runner's
+  checks: a `COMMIT` sent then can leave writes behind, and a `ROLLBACK`, or a
+  savepoint's `rollback()`, can leave an `ok` call without some or all of its
+  writes. `tx.rollback()` can't: a call that would be `ok` is then `internal`,
+  or the rollback is refused. Once the transaction has ended, every query sent
+  through its `tx` is refused, usually with `UNSAFE_TRANSACTION`, so none reaches another call's
   transaction. Don't use `COPY`: one left open or unread can hold its
   connection for good, because neither timeout ends it.
 - `caller`: `{ userId, tenantId, roles }`, a copy for this call. IDs are

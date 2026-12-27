@@ -1031,8 +1031,10 @@ export interface CommandRunner {
    * A query sent after the handler has settled, but before the
    * transaction has ended, runs in that transaction or is refused.
    * It may be too late for the checks: a `COMMIT` sent then can leave
-   * writes behind, whatever the outcome, and a `tx.rollback()` can
-   * leave an `ok` call with nothing written.
+   * writes behind, whatever the outcome, and a `ROLLBACK`, or a
+   * savepoint's `rollback()`, can leave an `ok` call without some or
+   * all of its writes. `tx.rollback()` can't: a call that would be
+   * `ok` is then `internal`, or the rollback is refused.
    * Once the transaction has ended, whatever the outcome, every query
    * sent through its `tx`, or through a savepoint taken from it, is
    * refused and never reaches the database, usually with the code

@@ -1,0 +1,429 @@
+# Where each item of the spec came from. See the spec-component
+# skill, "Provenance record".
+OUTCOME_CODES:
+  origin: own
+  specialist-review:
+    specialist: security
+    decision: "security-mcp-unnamed-tenant-too-wide: added, and revised the same
+      day. The MCP exception for a request that names no tenant is limited to a
+      token that lists at least one tenant and marks no default, so the token
+      check can't choose. That includes a token left with one tenant because one
+      listed twice was dropped. Such a request has no Caller."
+    why: "As written, it also fits a token that lists no tenant at all, or marks
+      a default it doesn't list. The plan refuses both as not allowed. No
+      tenant's data is exposed, because a tool call still needs a tenant, but a
+      token the plan refuses would be served. The first wording would also have
+      refused the token left with one tenant, so its MCP client could never list
+      the tool whose argument names the tenant. Letting it through is safe:
+      nothing runs until the token check accepts a named tenant."
+    checked:
+      - "The contract, the values page and
+        framework-runtime:requirements.auth.caller-from-token."
+    date: 2026-12-15
+    outcome: decided
+DOCUMENT_LIMITS:
+  origin: own
+IDEMPOTENCY_KEY_TABLE_SQL:
+  origin: own
+  specialist-review:
+    specialist: security
+    decision: "security-key-table-arguments: upheld. The table keeps a hash and
+      never the arguments."
+    why: "security-key-table-arguments: S2 accepts one lasting copy of personal
+      values, in the result. Storing arguments would add a second one,
+      including values the result never returns. Comparing needs only
+      equality, so a hash is enough. Today's code already works this way.
+      Hashing the key and the user along with the arguments costs nothing, and
+      stops equal arguments from showing as equal hashes in different rows.
+      Today's code hashes the arguments alone."
+    checked:
+      - "security-key-table-arguments: Lines 172-174 and 786-789; S2;
+        `src/idempotency.ts:49` and `:91-93`."
+    date: 2026-12-15
+    outcome: decided
+Caller:
+  origin: own
+  specialist-review:
+    specialist: security
+    decision: "Approved with conditions F1 to F6, as copied into
+      spec/conventions/security-conditions.md. They cover the check of a
+      caller's values, the one form of an ID, empty lists, one tenant, undeclared
+      roles and a handler changing the caller.
+      security-non-string-role-fails-every-call: upheld. The token check leaves
+      out any entry that isn't a string. The runner's own check stays as strict
+      as it is."
+    why: "One owner for the shape is right. The risk is that a type disappears at
+      run time, so each side must also check values.
+      security-non-string-role-fails-every-call: the plan already decides that a
+      role name the service doesn't declare is dropped and never makes the token
+      invalid, and an entry that isn't a string can't be a declared role.
+      Converting one could grant a role the token never listed as one."
+    checked:
+      - "Not recorded in the copied conditions."
+    date: 2026-12-15
+    outcome: decided
+BadInputError:
+  origin: from-solution
+  requirements:
+    - framework-runtime:requirements.errors.codes-per-surface
+newId:
+  origin: from-solution
+  requirements:
+    - framework-runtime:requirements.values.wire-forms
+ServiceDefinition:
+  origin: own
+ServiceDescription:
+  origin: own
+  specialist-review:
+    specialist: security
+    decision: "The scope names are approved with conditions P1 to P3, as copied
+      into spec/conventions/security-conditions.md: one order only, built by the
+      runner alone, from a name of lowercase letters, digits and hyphens. The
+      order itself is the plan's, in
+      framework-runtime:requirements.auth.scope-by-effect."
+    why: "The access rule is sound: exact names, neither scope implying the
+      other, and no effect from roles."
+    checked:
+      - "Not recorded in the copied conditions."
+    date: 2026-12-15
+    outcome: decided
+SpecItem:
+  origin: own
+LabelPart:
+  origin: own
+EntityLabel:
+  origin: specialist
+  specialist: security
+  decision: >-
+    Approved with exact wording, now in the contract: plain text whatever
+    `untrusted` says, the browser's console, error reports, addresses and
+    storage count as logs and diagnostics, and a filled label goes only to
+    someone who could read every property in it and in its linked labels.
+  why: >-
+    The draft left out who may see a filled label, let `untrusted: false` read
+    as permission, and didn't cover the places a browser keeps text.
+  remaining-risk: >-
+    The runner enforces none of it. The admin UI's contract must carry these
+    as its own conditions and come to security. If sensitive properties are
+    ever allowed, this item comes back.
+  checked:
+    - "spec/api.draft.d.ts, LabelPart, EntityLabel and ServiceCheck"
+    - "The entity spec format at v0.5, label and Sensitivity"
+  date: 2026-12-23
+EntityDescription:
+  origin: own
+  specialist-review:
+    specialist: security
+    outcome: decided
+    decision: >-
+      Its texts are plain text, and it goes only to a signed-in caller, as
+      introspection does.
+    why: >-
+      It says where the service holds personal data and outsiders' text, which
+      introspection doesn't.
+    checked:
+      - "spec/api.draft.d.ts, PropertyDescription, EntityDescription and
+        TypeDescription"
+    date: 2026-12-23
+TypeDescription:
+  origin: own
+OperationDescription:
+  origin: own
+describeService:
+  origin: own
+  specialist-review:
+    specialist: security
+    decision: "security-entity-without-spec-unchecked: upheld with a different
+      fix. The suggested check on `id: ID!` misses an author who forgets both
+      the `@spec` and the `id`, and a `@spec` whose path is mistyped. The
+      format already says which object types carry a path, so check that."
+    why: "security-entity-without-spec-unchecked: S1 says a service with sensitive
+      or secret properties refuses to start. If the type's entity is never
+      named, its sensitivity is never looked up and the service starts. A slip
+      by an author is exactly what S1 is there to catch. The same slip turns
+      off the rule that a link gives only an ID, so a linked record is
+      returned in full. The operation spec format requires the path on entity
+      and value types, and reserves the `Page` and `Payload` endings for
+      generated types. A schema that follows the format is never refused by
+      this."
+    remaining-risk: "security-entity-without-spec-unchecked: A plain field written
+      straight into a payload, page or error type isn't tied to any entity, so
+      its sensitivity isn't checked. So is an entity wrongly labelled a value
+      type."
+    checked:
+      - 'security-entity-without-spec-unchecked: Lines 404-408 and 464-473;
+        S1; all three fixture schemas; `isEntityType` in
+        `src/link-positions.ts:23-34`, which silently answers "not an entity"
+        today. The [operation spec
+        format](https://github.com/clarabstract/spec-component/blob/v0.3/references/operation-spec-format.md),
+        under "Types from entity specs" and "Names".'
+    date: 2026-12-15
+    outcome: decided
+ServiceCheck:
+  origin: own
+  specialist-review:
+    specialist: security
+    decision: "security-entity-without-spec-unchecked: upheld with a different
+      fix. The suggested check on `id: ID!` misses an author who forgets both
+      the `@spec` and the `id`, and a `@spec` whose path is mistyped. The
+      format already says which object types carry a path, so check that.
+      security-entity-field-without-property: upheld."
+    why: "security-entity-without-spec-unchecked: S1 says a service with sensitive
+      or secret properties refuses to start. If the type's entity is never
+      named, its sensitivity is never looked up and the service starts. A slip
+      by an author is exactly what S1 is there to catch. The same slip turns
+      off the rule that a link gives only an ID, so a linked record is
+      returned in full. The operation spec format requires the path on entity
+      and value types, and reserves the `Page` and `Payload` endings for
+      generated types. A schema that follows the format is never refused by
+      this. security-entity-field-without-property: S1 depends on the entity
+      spec covering what the service returns. The format already requires this
+      mapping: fields take their property's name in camelCase, and carry a
+      path when the name differs or when they expose a definition or a
+      calculated property. It also says the fields the framework adds, such as
+      timestamps, aren't declared, so only `id` is exempt."
+    remaining-risk: "security-entity-without-spec-unchecked: A plain field written
+      straight into a payload, page or error type isn't tied to any entity, so
+      its sensitivity isn't checked. So is an entity wrongly labelled a value
+      type. security-entity-field-without-property: A property listed with no
+      sensitivity counts as `none`, because that is the format's default. No
+      check can tell that from a forgotten mark."
+    checked:
+      - 'security-entity-without-spec-unchecked: Lines 404-408 and 464-473;
+        S1; all three fixture schemas; `isEntityType` in
+        `src/link-positions.ts:23-34`, which silently answers "not an entity"
+        today. The [operation spec
+        format](https://github.com/clarabstract/spec-component/blob/v0.3/references/operation-spec-format.md),
+        under "Types from entity specs" and "Names".'
+      - "security-entity-field-without-property: The [operation spec
+        format](https://github.com/clarabstract/spec-component/blob/v0.3/refe\
+        rences/operation-spec-format.md), \"Object types\", and the [entity
+        spec
+        format](https://github.com/clarabstract/spec-component/blob/v0.3/refe\
+        rences/entity-spec-format.md), \"Defaults\" and \"properties\". The
+        bundle holds no entity spec files, so I couldn't run the rule against
+        the fixtures' own."
+    date: 2026-12-15
+    outcome: decided
+ServiceDefinitionError:
+  origin: own
+StartupCheckError:
+  origin: own
+  specialist-review:
+    specialist: security
+    decision: "security-r2-proof-wording: upheld, with the suggested fix extended.
+      The design meets R2. The wording doesn't yet rule out a false proof.
+      security-wall-check-undefined: upheld. Giving the option at all must
+      count, even when its value is undefined."
+    why: "security-r2-proof-wording: \"Must fail to take it\" also describes a
+      permission error, a dropped connection or a timeout. None of those says
+      anything about the database. Only `false` does. If the wall check and
+      the lock ran on different connections, the proof would be about a
+      connection nobody checked. With no connection named, R2 has nothing to
+      compare: R2 is about two connections. The plan allows this case in the
+      component's `owns`. It isn't a gap in this contract.
+      security-wall-check-undefined: The plan says to refuse a named
+      connection that is undefined, without trying the pool instead. A host
+      that passes `wallCheck: settings.wallCheck` has tried to name one.
+      Falling back silently would run the check through the pooler, which is
+      what naming a connection is meant to avoid."
+    remaining-risk: "security-r2-proof-wording: A pooler that spreads one address
+      over several databases can show the proof one and the handlers another.
+      D3 rules it out in the setup. security-wall-check-undefined: A host that
+      leaves the property out altogether still gets the pool, because the plan
+      makes that the default. Passing the direct connection is the host's
+      duty."
+    checked:
+      - "security-r2-proof-wording: This settles what the 2026-12-10 review
+        listed as not verified, from the documentation; its test on two Neon
+        branches is still worth having. -
+        [pg_locks](https://www.postgresql.org/docs/18/view-pg-locks.html):
+        advisory locks are local to each database. - [Hot
+        standby](https://www.postgresql.org/docs/18/hot-standby.html): they
+        relate only to the server they are taken on, and work during recovery,
+        so a replica is told apart. - [Advisory lock
+        functions](https://www.postgresql.org/docs/18/functions-admin.html):
+        `pg_try_advisory_xact_lock` returns true or false without waiting. -
+        `assertTenantWall` takes an `Sql` and opens its own transaction
+        (`spec/contracts/pg-tenant-guard/api.d.ts:324-331`), so the lock needs
+        a second transaction on the same connection. postgres.js 4.1.1 allows
+        that with `max: 1`, and its `onclose` option shows a connection that
+        closed
+        ([source](https://github.com/porsager/postgres/blob/v4.1.1/src/index.\
+        js))."
+      - "security-wall-check-undefined: Lines 532-533 and 620-630;
+        `solution-spec.yaml:39-42` in the plan slice."
+    date: 2026-12-15
+    outcome: decided
+FailureRecord:
+  origin: specialist
+  specialist: security
+  decision: "security-failure-log-against-s3: upheld with a different fix. The
+    extra names are accepted. `type`, `code` and `stack` must be limited to
+    forms that can't carry a value."
+  why: "security-failure-log-against-s3: `name` and `code` are ordinary
+    properties. A handler that sets `code` to what the user typed puts it in
+    the log. A five-character pattern for SQLSTATE isn't enough, because a
+    postal code or a short name can match it, so a SQLSTATE counts only on
+    Postgres's own error. The reviewer's suggestion to remove the message and
+    then keep lines that parse as frames isn't safe by itself. A message can
+    contain a line that looks like a frame, and the stack's first lines don't
+    reliably match the error's current message. Keeping only the location
+    avoids having to separate message from frames. A function name can be a
+    value too, when a function is stored under a computed key. Chains of
+    causes can loop. Without a stop, one such error would hang the process
+    while it was being logged."
+  remaining-risk: "security-failure-log-against-s3: A schema author could write
+    a value into a constraint name, or code could be loaded from a path that
+    holds one. Neither is a value a caller sends."
+  checked:
+    - "security-failure-log-against-s3: Ran Node 26.13.0 on this machine: a
+      multi-line message put `at evil (secret-value:1:1)` into the stack as if
+      it were a frame; changing `name` after the error was made changed the
+      stack's first line; and a function stored under `ada@example.com`
+      appeared by that name in a frame. Node's documentation says the stack
+      [depends on V8's stack trace API](https://nodejs.org/api/errors.html),
+      whose [format code can replace](https://v8.dev/docs/stack-trace-api).
+      postgres.js 4.1.1 [copies Postgres's fields onto
+      `PostgresError`](https://github.com/porsager/postgres/blob/v4.1.1/src/e\
+      rrors.js), the detail with its row values included, and attaches the
+      query's parameters, so copying properties freely would break S3. Today's
+      `errorDetails` in `src/logging.ts:38-47` does that and must not be
+      carried over."
+  date: 2026-12-15
+CommandRunnerOptions:
+  origin: own
+  specialist-review:
+    specialist: security
+    decision: "security-wall-check-undefined: upheld. Giving the option at all
+      must count, even when its value is undefined.
+      security-log-failure-rejection: upheld."
+    why: "security-wall-check-undefined: The plan says to refuse a named
+      connection that is undefined, without trying the pool instead. A host
+      that passes `wallCheck: settings.wallCheck` has tried to name one.
+      Falling back silently would run the check through the pooler, which is
+      what naming a connection is meant to avoid."
+    remaining-risk: "security-wall-check-undefined: A host that leaves the
+      property out altogether still gets the pool, because the plan makes that
+      the default. Passing the direct connection is the host's duty."
+    checked:
+      - "security-wall-check-undefined: Lines 532-533 and 620-630;
+        `solution-spec.yaml:39-42` in the plan slice."
+      - "security-log-failure-rejection: Node's
+        [`--unhandled-rejections`](https://nodejs.org/api/cli.html#--unhandle\
+        d-rejectionsmode) default is `throw`: an unhandled rejection becomes
+        an uncaught exception."
+    date: 2026-12-15
+    outcome: decided
+CommandRunner:
+  origin: own
+  added: >-
+    a query the handler didn't wait for runs in its call's transaction with no time limit of the runner's; after the transaction ends the driver refuses it, in place of the runner's own refusal and 5-second wait; an unwaited query that fails makes an ok call internal; a late COMMIT, ROLLBACK or savepoint rollback can escape the checks, and a late tx.rollback() can't; handlers are to be linted for forgotten awaits and not use COPY
+  specialist-review:
+    specialist: security
+    decision: "2026-12-25: approved, before the change to late tx.rollback() that Clara asked for on 2026-12-26. The driver's refusal is enough for tenant isolation, and no refusal of the runner's own has to stay. The time between the handler settling and the transaction ending is accepted as documented. Replaces the addendum of 2026-12-22. security-introspection-any-caller: upheld with a different fix.
+      Introspection stays open to any caller the token check accepts, with no
+      scope or role. Its cost must be bounded. security-alias-amplification:
+      upheld. Change 1 under security-introspection-any-caller fixes both.
+      Nothing more is needed here; it is recorded so the rule isn't narrowed
+      to introspection. security-key-table-arguments: upheld. The table keeps
+      a hash and never the arguments.
+      security-ended-transaction-missed-on-refusal: upheld, fix made more
+      precise, in the runner's contract alone. Whenever the handler ran and the
+      outcome would be a refusal, the runner first makes sure the transaction is
+      still the one it opened. Addendum 2026-12-22, replaced on 2026-12-25: the handler gets
+      a tx the runner closes once the handler settles, whatever the outcome,
+      after waiting for its queries and before the runner's and the guard's
+      checks; a closed tx refuses a query when it would be sent."
+    why: "security-introspection-any-caller: Who sees it. A caller here already
+      holds a token for this service's API. Condition A1 gives such tokens
+      only to the owner's apps. Condition H4 puts the OpenAPI document, which
+      shows much the same, behind a token and nothing more. A scope on
+      introspection alone would hide nothing. Cost. The reviewer is right, and
+      the figure is too low. A 22 KB document of 9,163 tokens passes every
+      limit in the draft and returns 28 to 33 MB, blocking the process for 1.1
+      to 1.3 seconds. That is on the two small fixture schemas, and it grows
+      with the schema. The service is one process on a free plan, so a few
+      such requests stop it for every tenant. Why this rule. The cost comes
+      from repeating one list under many aliases. Below the operation the
+      draft already refuses fields with arguments, so a second alias of the
+      same field can only return the same value again. The rule takes nothing
+      useful away. It needs one pass over the document. Standard tools. The
+      introspection query graphql-js generates has no aliases, so it passes.
+      security-key-table-arguments: S2 accepts one lasting copy of personal
+      values, in the result. Storing arguments would add a second one,
+      including values the result never returns. Comparing needs only
+      equality, so a hash is enough. Today's code already works this way.
+      Hashing the key and the user along with the arguments costs nothing, and
+      stops equal arguments from showing as equal hashes in different rows.
+      Today's code hashes the arguments alone."
+    remaining-risk: "security-ended-transaction-missed-on-refusal: The check
+      changes the answer, not the past: what the handler committed stays. A held
+      cursor it committed stays on the connection, and later calls there end as
+      internal until the connection is replaced. Not run against Postgres; the
+      decision rests on the contracts and the sources.
+      security-introspection-any-caller: Without aliases, nesting
+      still multiplies the output a little: the worst document I wrote gave
+      0.15 MB against 0.04 MB for the standard query. That factor can grow on
+      a much larger schema."
+    checked:
+      - "security-introspection-any-caller: graphql-js 16.15.0, the pinned
+        version, run in memory against the media-wishlist and room-booking
+        fixtures: | Document | Tokens | Response | Execution | | Standard
+        introspection | 181 | 0.04 MB | 2 to 9 ms | | `types` under 400
+        aliases | 2,863 | 8.7 to 10.1 MB | about 0.4 s | | `types` under 1,300
+        aliases | 9,163 | 28.2 to 32.8 MB | 1.1 to 1.3 s | | Worst nesting I
+        wrote, no aliases | 155 | 0.14 to 0.15 MB | 4 ms | Its depth rule
+        ([source](https://github.com/graphql/graphql-js/blob/v16.15.0/src/val\
+        idation/rules/MaxIntrospectionDepthRule.ts)) counts nested lists, not
+        aliases. The [standard query's
+        source](https://github.com/graphql/graphql-js/blob/v16.15.0/src/utili\
+        ties/getIntrospectionQuery.ts) has no alias."
+      - 'security-alias-amplification: Same run, with a list of 100 ordinary
+        items: 0.01 MB as normally selected. One field under 3,000 aliases
+        gave 10.1 MB in 0.19 s. The list under 900 aliases gave 9.0 MB in 0.26
+        s. I also tried repeating fields without aliases to slow validation
+        down: graphql-js stops that itself ("Validation aborted.") within 0.11
+        s, so no rule is needed for it.'
+      - "security-key-table-arguments: Lines 172-174 and 786-789; S2;
+        `src/idempotency.ts:49` and `:91-93`."
+    date: 2026-12-15
+    outcome: decided
+createCommandRunner:
+  origin: own
+  added: >-
+    the login must have both timeouts set, and the runner doesn't check them
+  specialist-review:
+    specialist: security
+    decision: "2026-12-25: the two timeouts are a must, not a should, because they are the only limit left, and the text says what neither ends. security-r2-proof-wording: upheld, with the suggested fix extended.
+      The design meets R2. The wording doesn't yet rule out a false proof."
+    why: "security-r2-proof-wording: \"Must fail to take it\" also describes a
+      permission error, a dropped connection or a timeout. None of those says
+      anything about the database. Only `false` does. If the wall check and
+      the lock ran on different connections, the proof would be about a
+      connection nobody checked. With no connection named, R2 has nothing to
+      compare: R2 is about two connections. The plan allows this case in the
+      component's `owns`. It isn't a gap in this contract."
+    remaining-risk: "security-r2-proof-wording: A pooler that spreads one address
+      over several databases can show the proof one and the handlers another.
+      D3 rules it out in the setup."
+    checked:
+      - "security-r2-proof-wording: This settles what the 2026-12-10 review
+        listed as not verified, from the documentation; its test on two Neon
+        branches is still worth having. -
+        [pg_locks](https://www.postgresql.org/docs/18/view-pg-locks.html):
+        advisory locks are local to each database. - [Hot
+        standby](https://www.postgresql.org/docs/18/hot-standby.html): they
+        relate only to the server they are taken on, and work during recovery,
+        so a replica is told apart. - [Advisory lock
+        functions](https://www.postgresql.org/docs/18/functions-admin.html):
+        `pg_try_advisory_xact_lock` returns true or false without waiting. -
+        `assertTenantWall` takes an `Sql` and opens its own transaction
+        (`spec/contracts/pg-tenant-guard/api.d.ts:324-331`), so the lock needs
+        a second transaction on the same connection. postgres.js 4.1.1 allows
+        that with `max: 1`, and its `onclose` option shows a connection that
+        closed
+        ([source](https://github.com/porsager/postgres/blob/v4.1.1/src/index.\
+        js))."
+    date: 2026-12-15
+    outcome: decided
