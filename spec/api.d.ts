@@ -983,6 +983,42 @@ export interface TypeDescription {
   }[];
 }
 
+/**
+ * One entity whose records every tenant reads, and who may write
+ * them, from its spec's `belongs-to: every-tenant` and `written-by`.
+ * A list holds values of the schema's `Role` enum, each once, in the
+ * spec's order. An empty list is the spec's `nobody`: no caller may,
+ * and it never means "no restriction". Only the text `'everyone'`,
+ * not in a list, means every caller.
+ *
+ * A role counts whichever tenant the caller holds it in, so an
+ * `ADMIN` of any tenant is an `ADMIN` here. These are the most the
+ * service lets its callers do. They allow no call by themselves: an
+ * operation's own roles and scope are still needed, and are in its
+ * own description.
+ */
+export interface SharedEntityDescription {
+  /** The entity's name, as in `EntityDescription`. */
+  readonly entity: string;
+  /**
+   * The exact name of its table: the entity's name in snake_case. It
+   * can be a reserved word, so SQL has to quote it. No schema is
+   * given, because only the database can tell which. The runner
+   * takes the first of its `schemas` that the login may use and that
+   * has anything of this name, a view included.
+   */
+  readonly table: string;
+  /**
+   * The roles that may add a record, or `'everyone'`: any caller of
+   * any tenant, with roles or none, whom an operation lets in.
+   */
+  readonly add: readonly string[] | 'everyone';
+  /** The roles that may change a record. Empty for nobody. */
+  readonly change: readonly string[];
+  /** The roles that may remove a record. Empty for nobody. */
+  readonly remove: readonly string[];
+}
+
 /** A service's operations, roles and scopes, as plain data. */
 export interface ServiceDescription {
   readonly name: string;
@@ -1030,6 +1066,36 @@ export interface ServiceDescription {
    */
   readonly entities: readonly EntityDescription[];
   /**
+   * One for each entity that every tenant reads, in the order of
+   * `entities`, and empty when there is none. Like `entities`, it
+   * holds only JSON values. An entity that isn't here is a tenant's
+   * own, a part of another entity or `global`, and this doesn't say
+   * which. Its absence is never a reason to grant a right.
+   *
+   * It is for whoever sets up the database. A surface never sends it
+   * to a caller, signed in or not.
+   *
+   * It comes from the specs alone, and says nothing about what the
+   * database holds. A setup may grant the service's login `INSERT`
+   * where `add` isn't empty, `UPDATE` where `change` isn't and
+   * `DELETE` where `remove` isn't, and no other right to write. It
+   * does so only on an ordinary table with no `tenant_id`, in one of
+   * the service's own schemas and never the runtime's. Where the
+   * name leads to anything else, it grants nothing and stops. It
+   * takes away a right that is no longer listed.
+   *
+   * `createCommandRunner` tells the startup check these same tables
+   * and roles. That check compares the tables' policies with the
+   * roles, and refuses a login that can write to a table without a
+   * `tenant_id` that isn't one of these. It doesn't compare the
+   * login's rights on a shared table with these lists: a right too
+   * many there is held only by the policies, and one too few isn't
+   * noticed until a call fails. The exception is an entity the
+   * service has an edit of: a login with no `UPDATE` on its table at
+   * all stops the start, as `version_unreadable`.
+   */
+  readonly sharedEntities: readonly SharedEntityDescription[];
+  /**
    * Every object, input and enum type the service's own schema
    * declares, in schema order, apart from the query and mutation
    * types. The framework's types aren't among them.
@@ -1062,6 +1128,12 @@ export interface ServiceDescription {
  * `entity_label_not_returned` says. A link there is only an ID, so
  * showing the linked record's own label takes another read.
  *
+ * And it gives out which entities every tenant reads, with the name
+ * of each one's table and the roles that may write to it, so whoever
+ * sets up the database doesn't read the entity specs again. It has
+ * seen no database, so `sharedEntities` says what a setup checks
+ * before it grants anything.
+ *
  * @spec(framework-runtime:requirements.author.entity-label)
  * @spec(partly: "framework-runtime:requirements.admin.generated-from-contract")
  * @spec(partly: "framework-runtime:requirements.admin.actions-on-records")
@@ -1077,6 +1149,8 @@ export interface ServiceDescription {
  * @spec(partly: "framework-runtime:requirements.responses.same-everywhere")
  * Sending the result, and the message Connect puts round each ID,
  * are the surfaces'.
+ * @spec(partly: "framework-runtime:requirements.tenancy.shared-by-every-tenant")
+ * Granting the rights on those tables is the deployment setup's.
  * @spec(partly: "framework-runtime:requirements.deploy.one-run-from-code")
  * Putting the service online is the deployment setup's.
  *
