@@ -1,0 +1,15 @@
+# The reviewer's last verdict on each item, kept by commit-records.mjs from
+# review/answers.yaml, where they are taken out once they're applied.
+verdicts:
+  - note: SpecItem
+    verdict: accept
+  - note: LabelPart
+    verdict: accept
+  - note: EntityDescription
+    verdict: accept
+  - note: ServiceDefinition
+    verdict: accept
+    verdict-of: tyUXJed8hVSonxos
+  - note: CommandRunner
+    verdict: accept
+    verdict-of: bn7PpMIfmPj556zQ
