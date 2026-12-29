@@ -4,13 +4,12 @@
 import { TenantWallError, assertTenantWall, type SharedTable } from 'pg-tenant-guard';
 import type { Sql } from 'postgres';
 import { canLockVersions, findTable } from './catalog.ts';
-import type { WrittenBy } from './entity-specs.ts';
 import { StartupCheckError } from './errors.ts';
 import { errorCode } from './failure-record.ts';
 import { keyTableProblem } from './idempotency.ts';
 import { snakeCase } from './names.ts';
 import { runTableProblem } from './operation-runs.ts';
-import type { StartupCheckFailure } from './types.ts';
+import type { SharedEntityDescription, StartupCheckFailure } from './types.ts';
 
 /** How long the whole check may take. */
 const TIME_LIMIT_MS = 30_000;
@@ -22,8 +21,8 @@ export interface StartupCheck {
   readonly needsKeyTable: boolean;
   /** Whether there is a mutation, whose runs are recorded. */
   readonly needsRunTable: boolean;
-  /** The entities every tenant shares, by key, with who may write each. */
-  readonly shared: ReadonlyMap<string, WrittenBy>;
+  /** The entities every tenant shares, with who may write each. */
+  readonly shared: readonly SharedEntityDescription[];
   /** The entities some operation edits, by key. */
   readonly edited: ReadonlySet<string>;
   readonly timeLimitMs?: number;
@@ -42,8 +41,7 @@ function poolFailed(error: unknown): Error {
 /** The table of each shared entity, as pg-tenant-guard takes it. */
 async function sharedTables({ sql, schemas, shared }: StartupCheck): Promise<SharedTable[]> {
   const tables: SharedTable[] = [];
-  for (const [entity, { add, change, remove }] of shared) {
-    const name = snakeCase(entity);
+  for (const { table: name, add, change, remove } of shared) {
     // One that isn't there is a gap for pg-tenant-guard to report, under the first schema it could have been in.
     const schema = (await findTable(sql, schemas, name))?.schema ?? schemas[0]!;
     tables.push({ schema, name, insert: add, update: change, delete: remove });

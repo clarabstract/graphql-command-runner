@@ -31,6 +31,7 @@ export type {
   ServiceDefinition,
   ServiceDescription,
   ServiceProblem,
+  SharedEntityDescription,
   SpecItem,
   SpecItemOf,
   StartupCheckFailure,

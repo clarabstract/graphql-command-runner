@@ -70,6 +70,7 @@ describe('what describeService gives', () => {
     frozen(data.scopes, 'scopes');
     frozen(data.operations, 'operations');
     frozen(data.entities, 'entities');
+    frozen(data.sharedEntities, 'sharedEntities');
     frozen(data.types, 'types');
     assert.equal(typeof schema.getQueryType, 'function');
     assert.throws(() => {

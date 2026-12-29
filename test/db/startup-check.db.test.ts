@@ -9,7 +9,7 @@ import { notesTable } from '../fixtures/notes/service.ts';
 import { ROLES } from '../support/cluster.ts';
 import { KEY_TABLE_GRANT, RUN_TABLE_GRANT, createNotesDatabase, type NotesDatabase } from '../support/notes-database.ts';
 
-const CHECK = { schemas: ['public'], needsKeyTable: true, needsRunTable: true, shared: new Map(), edited: new Set<string>() };
+const CHECK = { schemas: ['public'], needsKeyTable: true, needsRunTable: true, shared: [], edited: new Set<string>() };
 
 /** Passes for a `StartupCheckError` with this reason that gives away nothing of the connection. */
 const refusal = (reason: StartupCheckFailure, message = /./) => (error: unknown) => {

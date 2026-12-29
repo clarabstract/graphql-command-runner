@@ -7,11 +7,12 @@ import { checkEdits, checkSharedRoles } from './edit-checks.ts';
 import { ServiceDefinitionError } from './errors.ts';
 import { deepFrozen } from './frozen.ts';
 import { checkDefaults } from './inputs.ts';
+import { snakeCase } from './names.ts';
 import { report, type Problems } from './problems.ts';
 import { generateResponseDocument, nullIsNotFound, readResponseShape } from './response-shape.ts';
 import { buildServiceSchema, checkOperations, checkRootTypesUnreachable, declaredRoles, type Operation } from './service-schema.ts';
 import { checkReferences, describeReferences, describeTypes } from './spec-references.ts';
-import type { EntityDescription, OperationDescription, ResponseShape, ServiceDefinition, ServiceDescription, TypeDescription } from './types.ts';
+import type { EntityDescription, OperationDescription, ResponseShape, ServiceDefinition, ServiceDescription, SharedEntityDescription, TypeDescription } from './types.ts';
 
 /** An operation with everything the schema alone decides about it. */
 export interface PreparedOperation extends Operation {
@@ -33,6 +34,8 @@ export interface PreparedService {
   /** What `describeService` gives for each operation, in the same order. */
   readonly operationDescriptions: readonly OperationDescription[];
   readonly entities: readonly EntityDescription[];
+  /** What `describeService` gives, and what the startup check goes by. */
+  readonly sharedEntities: readonly SharedEntityDescription[];
   readonly types: readonly TypeDescription[];
   /** Each generated document, already checked, by its text. */
   readonly checked: ReadonlyMap<string, CheckedDocument>;
@@ -43,6 +46,15 @@ const SERVICE_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 /** The author's definition, copied, so that nothing done to it later changes the service. */
 export function copyDefinition({ name, schema, entitySpecs }: ServiceDefinition): ServiceDefinition {
   return { name, schema, entitySpecs: Array.isArray(entitySpecs) ? [...(entitySpecs as readonly string[])] : [] };
+}
+
+/** The entities every tenant reads, in the order of their specs. */
+function describeShared(specs: EntitySpecs): SharedEntityDescription[] {
+  return [...specs].flatMap(([entity, spec]) => {
+    if (!spec?.shared) return [];
+    const { add, change, remove } = spec.shared;
+    return [{ entity, table: snakeCase(entity), add, change, remove }];
+  });
 }
 
 /**
@@ -116,12 +128,12 @@ export function prepareService(definition: ServiceDefinition, problems: Problems
   }));
   return {
     operationNames,
-    service: { name, schema, specs, scopes, roles, operations, operationDescriptions, entities: describeEntities(specs), types: describeTypes(built, specs), checked },
+    service: { name, schema, specs, scopes, roles, operations, operationDescriptions, entities: describeEntities(specs), sharedEntities: deepFrozen(describeShared(specs)), types: describeTypes(built, specs), checked },
   };
 }
 
 /** What `describeService` gives for a service that has no problem. */
-export function descriptionOf({ name, schema, roles, scopes, operationDescriptions, entities, types }: PreparedService): ServiceDescription {
+export function descriptionOf({ name, schema, roles, scopes, operationDescriptions, entities, sharedEntities, types }: PreparedService): ServiceDescription {
   return Object.freeze({
     name,
     description: schema.description ?? null,
@@ -131,6 +143,7 @@ export function descriptionOf({ name, schema, roles, scopes, operationDescriptio
     scopes: deepFrozen(scopes),
     operations: deepFrozen(operationDescriptions),
     entities: deepFrozen(entities),
+    sharedEntities,
     types: deepFrozen(types),
   });
 }
@@ -159,6 +172,12 @@ export function descriptionOf({ name, schema, roles, scopes, operationDescriptio
  * label needs is on one object the service returns, as
  * `entity_label_not_returned` says. A link there is only an ID, so
  * showing the linked record's own label takes another read.
+ *
+ * And it gives out which entities every tenant reads, with the name
+ * of each one's table and the roles that may write to it, so whoever
+ * sets up the database doesn't read the entity specs again. It has
+ * seen no database, so `sharedEntities` says what a setup checks
+ * before it grants anything.
  *
  * @throws {ServiceDefinitionError} The definition has a problem
  *   that `ServiceCheck` lists, other than one about handlers or

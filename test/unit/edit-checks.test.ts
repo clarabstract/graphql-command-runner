@@ -220,6 +220,18 @@ describe('an entity every tenant shares', () => {
     }
   });
 
+  it('is described with its table and who may write it, in the order of the specs', () => {
+    const m = `m: Int ${W}`;
+    const spec = (entity: string, add: string, change: string, remove: string) => entitySpec(entity, { name: undefined }, `belongs-to: every-tenant\nwritten-by:\n  add: ${add}\n  change: ${change}\n  remove: ${remove}`);
+    const types = ['tool-kind', 'order'].map((entity, n) => `type T${n} ${at(entity)} { id: ID! name: String! } extend type Query { t${n}: T${n} ${R} }`).join('\n');
+    const specs = [spec('tool-kind', 'everyone', '[EDITOR, MEMBER]', 'nobody'), ...SPECS, spec('order', 'nobody', 'nobody', '[EDITOR]')];
+    assert.deepEqual(describeService(service(m, { types, specs })).sharedEntities, [
+      { entity: 'tool-kind', table: 'tool_kind', add: 'everyone', change: ['EDITOR', 'MEMBER'], remove: [] },
+      { entity: 'order', table: 'order', add: [], change: [], remove: ['EDITOR'] },
+    ]);
+    for (const rest of ['', 'belongs-to: tenant', 'belongs-to: global', 'belongs-to: entities.tool']) assert.deepEqual(describeService(service(m, shelf(rest))).sharedEntities, []);
+  });
+
   it('names only roles the schema has', () => {
     refused(service(`m: Int ${W}`, shared('[MEMBER, GHOST]', 'nobody', '[GONE]')), ['shared_role_unknown', 'entities.shelf']);
   });

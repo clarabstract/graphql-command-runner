@@ -197,7 +197,7 @@ export async function createCommandRunner(options: CommandRunnerOptions): Promis
     schemas,
     needsKeyTable: prepared.operations.some((op) => op.added.has(IDEMPOTENCY_KEY)),
     needsRunTable: prepared.operations.some((op) => op.kind === 'mutation'),
-    shared: new Map([...specs].flatMap(([entity, spec]) => (spec?.shared ? [[entity, spec.shared] as const] : []))),
+    shared: prepared.sharedEntities,
     edited: new Set(prepared.operations.flatMap(({ records }) => (records.edit ? [(records.actsOn ?? records.actsOnSeveral)!.entity] : []))),
   });
 

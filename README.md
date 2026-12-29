@@ -473,6 +473,10 @@ about each such table, so a service whose tables don't match its specs doesn't
 start. A mutation can't allow a role that `written-by` doesn't let do what the
 mutation does, and a shared entity can't link to one that isn't shared.
 
+`describeService` lists these entities as `sharedEntities`, each with its
+table's name and who may add, change and remove records, for whatever grants
+the service's login its rights.
+
 The policies are only what holds when a handler's SQL is wrong. A plain update
 or delete that they don't allow changes no row and raises nothing, so a
 handler that needs to know counts the rows it changed.
