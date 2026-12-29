@@ -1,0 +1,19 @@
+{
+  "names": [
+    "OUTCOME_CODES",
+    "DOCUMENT_LIMITS",
+    "RESPONSE_LIMITS",
+    "EDIT_LIMITS",
+    "IDEMPOTENCY_KEY_TABLE_SQL",
+    "OPERATION_RUN_TABLE_SQL",
+    "Caller",
+    "BadInputError",
+    "newId",
+    "describeService",
+    "ServiceDefinitionError",
+    "StartupCheckError",
+    "CommandRunner",
+    "createCommandRunner"
+  ],
+  "gone": null
+}

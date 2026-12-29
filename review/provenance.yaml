@@ -4,93 +4,48 @@ OUTCOME_CODES:
   origin: own
   specialist-review:
     specialist: security
-    decision: "2026-12-26, roles, edits and who ran what: the outdated outcome is
-      approved. Earlier: security-mcp-unnamed-tenant-too-wide: added, and
-      revised the same day. The MCP exception for a request that names no
-      tenant is limited to a token that lists at least one tenant and marks no
-      default, so the token check can't choose. That includes a token left
-      with one tenant because one listed twice was dropped. Such a request has
-      no Caller."
-    why: "2026-12-26: Only a caller who could run the edit and can see the record
-      ever gets it, and it says nothing the record holds. Earlier: As written,
-      it also fits a token that lists no tenant at all, or marks a default it
-      doesn't list. The plan refuses both as not allowed. No tenant's data is
-      exposed, because a tool call still needs a tenant, but a token the plan
-      refuses would be served. The first wording would also have refused the
-      token left with one tenant, so its MCP client could never list the tool
-      whose argument names the tenant. Letting it through is safe: nothing
-      runs until the token check accepts a named tenant."
+    decision: "2026-12-26, roles, edits and who ran what: the outdated outcome is approved. Earlier: security-mcp-unnamed-tenant-too-wide: added, and revised the same day. The MCP exception for a request that names no tenant is limited to a token that lists at least one tenant and marks no default, so the token check can't choose. That includes a token left with one tenant because one listed twice was dropped. Such a request has no Caller."
+    why: "2026-12-26: Only a caller who could run the edit and can see the record ever gets it, and it says nothing the record holds. Earlier: As written, it also fits a token that lists no tenant at all, or marks a default it doesn't list. The plan refuses both as not allowed. No tenant's data is exposed, because a tool call still needs a tenant, but a token the plan refuses would be served. The first wording would also have refused the token left with one tenant, so its MCP client could never list the tool whose argument names the tenant. Letting it through is safe: nothing runs until the token check accepts a named tenant."
     checked:
       - spec/api.d.ts, against the approved contract
-      - The contract, the values page and
-        framework-runtime:requirements.auth.caller-from-token.
+      - The contract, the values page and framework-runtime:requirements.auth.caller-from-token.
     date: 2026-12-26
     outcome: decided
-  added: "the codes for an outdated edit: CONFLICT on GraphQL, 409 on REST and
-    -32009 on JSON-RPC as for a declared error, aborted on Connect, isError on
-    MCP"
+  added: "the codes for an outdated edit: CONFLICT on GraphQL, 409 on REST and -32009 on JSON-RPC as for a declared error, aborted on Connect, isError on MCP"
 DOCUMENT_LIMITS:
   origin: specialist
   specialist: security
-  decision: A document may select at most 500 fields; the token and depth limits
-    stay at 10,000 and 16. An inline fragment's braces add a level and a named
-    spread adds none. Each fragment is measured once, and every count ends on
-    a fragment that leads back to itself.
-  why: The full introspection query has 230 fields, so 500 leaves it room, and
-    the largest generated result has 44. Counting every written pair of braces
-    keeps every later walk of the document at 16 levels.
-  remaining-risk: A client that wraps its selections in several inline fragments
-    reaches 16 levels sooner, and is refused.
+  decision: A document may select at most 500 fields; the token and depth limits stay at 10,000 and 16. An inline fragment's braces add a level and a named spread adds none. Each fragment is measured once, and every count ends on a fragment that leads back to itself.
+  why: The full introspection query has 230 fields, so 500 leaves it room, and the largest generated result has 44. Counting every written pair of braces keeps every later walk of the document at 16 levels.
+  remaining-risk: A client that wraps its selections in several inline fragments reaches 16 levels sooner, and is refused.
   checked:
     - spec/api.d.ts, DOCUMENT_LIMITS
-    - graphql-js 16.15.0, run on the full introspection query and on documents
-      at the limit
+    - graphql-js 16.15.0, run on the full introspection query and on documents at the limit
   date: 2026-12-26
 RESPONSE_LIMITS:
   origin: specialist
   specialist: security
-  decision: A fixed limit of 4,000,000 characters on the GraphQL response,
-    refused as badInput on every surface. Every key and value counts each time
-    it appears, a number, true, false or null by its JSON text, and no value
-    counts less than 1. Any number up to about 16,000,000 is as good for
-    security.
-  why: Aliases below the root are allowed, so a document can repeat one long
-    text hundreds of times, and no limit on fields that still lets
-    introspection through can bound the size of the answer.
-  remaining-risk: A mutation can be refused after its handler ran, and is rolled
-    back. Several large responses at once are for the host to limit. The
-    introspection of a very large schema can only be read in parts.
+  decision: A fixed limit of 4,000,000 characters on the GraphQL response, refused as badInput on every surface. Every key and value counts each time it appears, a number, true, false or null by its JSON text, and no value counts less than 1. Any number up to about 16,000,000 is as good for security.
+  why: Aliases below the root are allowed, so a document can repeat one long text hundreds of times, and no limit on fields that still lets introspection through can bound the size of the answer.
+  remaining-risk: A mutation can be refused after its handler ran, and is rolled back. Several large responses at once are for the host to limit. The introspection of a very large schema can only be read in parts.
   checked:
     - spec/api.d.ts, DOCUMENT_LIMITS and execute
     - graphql-js 16.15.0, run on a page of long texts under many aliases
   date: 2026-12-26
-  gets: One signed-in person can't knock a service over by asking for the same
-    long text hundreds of times in one request. A page of 100 records with 5
-    KB of text each could otherwise come back as about 250 MB.
-  costs: Any answer over 4 million characters is refused, even an honest one,
-    and if it was a change, the change is undone. A page of 100 records would
-    need about 40,000 characters in each to reach that.
+  gets: One signed-in person can't knock a service over by asking for the same long text hundreds of times in one request. A page of 100 records with 5 KB of text each could otherwise come back as about 250 MB.
+  costs: Any answer over 4 million characters is refused, even an honest one, and if it was a change, the change is undone. A page of 100 records would need about 40,000 characters in each to reach that.
   alternative:
     text: Allow 16 million characters.
     gets: Honest pages can be four times as large.
-    costs: Each such request can take up about four times the memory, so fewer at
-      once can bring a small service down.
+    costs: Each such request can take up about four times the memory, so fewer at once can bring a small service down.
 IDEMPOTENCY_KEY_TABLE_SQL:
   origin: own
   specialist-review:
     specialist: security
-    decision: "security-key-table-arguments: upheld. The table keeps a hash and
-      never the arguments."
-    why: "security-key-table-arguments: S2 accepts one lasting copy of personal
-      values, in the result. Storing arguments would add a second one,
-      including values the result never returns. Comparing needs only
-      equality, so a hash is enough. Today's code already works this way.
-      Hashing the key and the user along with the arguments costs nothing, and
-      stops equal arguments from showing as equal hashes in different rows.
-      Today's code hashes the arguments alone."
+    decision: "security-key-table-arguments: upheld. The table keeps a hash and never the arguments."
+    why: "security-key-table-arguments: S2 accepts one lasting copy of personal values, in the result. Storing arguments would add a second one, including values the result never returns. Comparing needs only equality, so a hash is enough. Today's code already works this way. Hashing the key and the user along with the arguments costs nothing, and stops equal arguments from showing as equal hashes in different rows. Today's code hashes the arguments alone."
     checked:
-      - "security-key-table-arguments: Lines 172-174 and 786-789; S2;
-        `src/idempotency.ts:49` and `:91-93`."
+      - "security-key-table-arguments: Lines 172-174 and 786-789; S2; `src/idempotency.ts:49` and `:91-93`."
     date: 2026-12-15
     outcome: decided
   added: an edit's expectedVersion is part of the hash
@@ -98,27 +53,13 @@ Caller:
   origin: own
   specialist-review:
     specialist: security
-    decision: "2026-12-26, roles, edits and who ran what: approved as written.
-      Earlier: Approved with conditions F1 to F6, as copied into
-      spec/conventions/security-conditions.md. They cover the check of a
-      caller's values, the one form of an ID, empty lists, one tenant,
-      undeclared roles and a handler changing the caller.
-      security-non-string-role-fails-every-call: upheld. The token check
-      leaves out any entry that isn't a string. The runner's own check stays
-      as strict as it is."
-    why: "2026-12-26: The runner alone works out which roles count. Earlier: One
-      owner for the shape is right. The risk is that a type disappears at run
-      time, so each side must also check values.
-      security-non-string-role-fails-every-call: the plan already decides that
-      a role name the service doesn't declare is dropped and never makes the
-      token invalid, and an entry that isn't a string can't be a declared
-      role. Converting one could grant a role the token never listed as one."
+    decision: "2026-12-26, roles, edits and who ran what: approved as written. Earlier: Approved with conditions F1 to F6, as copied into spec/conventions/security-conditions.md. They cover the check of a caller's values, the one form of an ID, empty lists, one tenant, undeclared roles and a handler changing the caller. security-non-string-role-fails-every-call: upheld. The token check leaves out any entry that isn't a string. The runner's own check stays as strict as it is."
+    why: "2026-12-26: The runner alone works out which roles count. Earlier: One owner for the shape is right. The risk is that a type disappears at run time, so each side must also check values. security-non-string-role-fails-every-call: the plan already decides that a role name the service doesn't declare is dropped and never makes the token invalid, and an entry that isn't a string can't be a declared role. Converting one could grant a role the token never listed as one."
     checked:
       - spec/api.d.ts, against the approved contract
     date: 2026-12-26
     outcome: decided
-  added: the token check passes every listed role on, whatever the scopes, and
-    the runner alone drops those that do not count
+  added: the token check passes every listed role on, whatever the scopes, and the runner alone drops those that do not count
 BadInputError:
   origin: from-solution
   requirements:
@@ -129,62 +70,35 @@ newId:
     - framework-runtime:requirements.values.wire-forms
 ServiceDefinition:
   origin: own
-  added: "a role is marked for chat with @chat on its value in the Role enum; an
-    argument that is not a new value says so with @notNewValue; a record that
-    can be edited is in a table named as its entity in snake_case, with
-    columns id and version, and its types have a field version: Int!; the
-    table of a record every tenant reads is named the same way; an edit of
-    several records sends each ID again with its version, as a RecordVersion"
+  added: "a role is marked for chat with @chat on its value in the Role enum; an argument that is not a new value says so with @notNewValue; a record that can be edited is in a table named as its entity in snake_case, with columns id and version, and its types have a field version: Int!; the table of a record every tenant reads is named the same way; an edit of several records sends each ID again with its version, as a RecordVersion"
   specialist-review:
     specialist: security
-    decision: "2026-12-27: written-by's nobody is no role and its everyone is
-      pg-tenant-guard's 'everyone'. Earlier: 2026-12-27: @notNewValue on an ID also says that the handler
-      does not change the record it names. Shared records are approved as
-      written. Earlier: 2026-12-26, roles, edits and who ran what: approved, with
-      @notNewValue tied to the record the operation acts on."
-    why: "2026-12-26: A mark on another enum grants nothing, and no setting can
-      change a mark."
-    remaining-risk: "2026-12-27: Whoever holds a role that may change a shared
-      record, in any tenant, changes what every tenant reads. Look again when
-      people can invite others or give out roles. Earlier: 2026-12-26: An author can mark a real new value @notNewValue."
+    decision: "2026-12-27: written-by's nobody is no role and its everyone is pg-tenant-guard's 'everyone'. Earlier: 2026-12-27: @notNewValue on an ID also says that the handler does not change the record it names. Shared records are approved as written. Earlier: 2026-12-26, roles, edits and who ran what: approved, with @notNewValue tied to the record the operation acts on."
+    why: "2026-12-26: A mark on another enum grants nothing, and no setting can change a mark."
+    remaining-risk: "2026-12-27: Whoever holds a role that may change a shared record, in any tenant, changes what every tenant reads. Look again when people can invite others or give out roles. Earlier: 2026-12-26: An author can mark a real new value @notNewValue."
     checked:
       - spec/api.d.ts, against the approved contract
     date: 2026-12-27
     outcome: decided
   title: Editable and shared records have fixed table names
-  gets: The runner finds the record to check without the author writing anything
-    about tables. The wishlist and membership tables are already named this
-    way.
-  costs: "Each table that can be edited needs a version column and a trigger
-    that raises it: three in membership, none in the wishlist. A forgotten
-    trigger isn't noticed yet, so outdated edits go through. Other table
-    names must change."
+  gets: The runner finds the record to check without the author writing anything about tables. The wishlist and membership tables are already named this way.
+  costs: "Each table that can be edited needs a version column and a trigger that raises it: three in membership, none in the wishlist. A forgotten trigger isn't noticed yet, so outdated edits go through. Other table names must change."
   alternative:
     text: Each service lists its table and column names.
-    gets: A table can keep whatever name it has. It still needs the version column
-      and the trigger.
-    costs: One more list to write for each service, and a wrong name in it has the
-      runner check a different table from the one the handler changes.
+    gets: A table can keep whatever name it has. It still needs the version column and the trigger.
+    costs: One more list to write for each service, and a wrong name in it has the runner check a different table from the one the handler changes.
 ServiceDescription:
   origin: own
   specialist-review:
     specialist: security
-    decision: "2026-12-26, roles, edits and who ran what: the admin scope is
-      approved, and a challenge and a discovery document never name it.
-      Earlier: The scope names are approved with conditions P1 to P3, as
-      copied into spec/conventions/security-conditions.md: one order only,
-      built by the runner alone, from a name of lowercase letters, digits and
-      hyphens. The order itself is the plan's, in
-      framework-runtime:requirements.auth.scope-by-effect."
-    why: "2026-12-26: Chat clients often ask for every scope a discovery document
-      lists, which would undo the limit on chat roles. Earlier: The access
-      rule is sound: exact names, neither scope implying the other, and no
-      effect from roles."
+    decision: "2026-12-27, shared entities: sharedEntities is for whoever sets up the database, and a surface never sends it to a caller. It says which rights a setup may grant, on which tables, and that the startup check does not compare rights with it. Earlier: 2026-12-26, roles, edits and who ran what: the admin scope is approved, and a challenge and a discovery document never name it. Earlier: The scope names are approved with conditions P1 to P3, as copied into spec/conventions/security-conditions.md: one order only, built by the runner alone, from a name of lowercase letters, digits and hyphens. The order itself is the plan's, in framework-runtime:requirements.auth.scope-by-effect."
+    why: "2026-12-27: No surface needs it, and the check reads the tables' policies, not the login's rights on a shared table. Earlier: 2026-12-26: Chat clients often ask for every scope a discovery document lists, which would undo the limit on chat roles. Earlier: The access rule is sound: exact names, neither scope implying the other, and no effect from roles."
     checked:
       - spec/api.d.ts, against the approved contract
-    date: 2026-12-26
+    remaining-risk: "2026-12-27: Nothing in the runner enforces what a setup grants."
+    date: 2026-12-27
     outcome: decided
-  added: roles say whether they count without the admin scope
+  added: roles say whether they count without the admin scope; it lists the entities every tenant reads in a list of their own, not as a field of each entity's description
 SpecItem:
   origin: own
 LabelPart:
@@ -193,17 +107,11 @@ EntityLabel:
   origin: specialist
   specialist: security
   decision: >-
-    Approved with exact wording, now in the contract: plain text whatever
-    `untrusted` says, the browser's console, error reports, addresses and
-    storage count as logs and diagnostics, and a filled label goes only to
-    someone who could read every property in it and in its linked labels.
+    Approved with exact wording, now in the contract: plain text whatever `untrusted` says, the browser's console, error reports, addresses and storage count as logs and diagnostics, and a filled label goes only to someone who could read every property in it and in its linked labels.
   why: >-
-    The draft left out who may see a filled label, let `untrusted: false` read
-    as permission, and didn't cover the places a browser keeps text.
+    The draft left out who may see a filled label, let `untrusted: false` read as permission, and didn't cover the places a browser keeps text.
   remaining-risk: >-
-    The runner enforces none of it. The admin UI's contract must carry these
-    as its own conditions and come to security. If sensitive properties are
-    ever allowed, this item comes back.
+    The runner enforces none of it. The admin UI's contract must carry these as its own conditions and come to security. If sensitive properties are ever allowed, this item comes back.
   checked:
     - "spec/api.draft.d.ts, LabelPart, EntityLabel and ServiceCheck"
     - "The entity spec format at v0.5, label and Sensitivity"
@@ -214,39 +122,23 @@ EntityDescription:
     specialist: security
     outcome: decided
     decision: >-
-      Its texts are plain text, and it goes only to a signed-in caller, as
-      introspection does.
+      Its texts are plain text, and it goes only to a signed-in caller, as introspection does.
     why: >-
-      It says where the service holds personal data and outsiders' text, which
-      introspection doesn't.
+      It says where the service holds personal data and outsiders' text, which introspection doesn't.
     checked:
-      - "spec/api.draft.d.ts, PropertyDescription, EntityDescription and
-        TypeDescription"
+      - "spec/api.draft.d.ts, PropertyDescription, EntityDescription and TypeDescription"
     date: 2026-12-23
 TypeDescription:
   origin: own
-  added: an input field says which entity's ID it takes, only from its own
-    reference; a version field refers to nothing
+  added: an input field says which entity's ID it takes, only from its own reference; a version field refers to nothing
 OperationDescription:
   origin: own
-  added: "how the record an operation acts on is worked out: from an ID the
-    schema ties to the entity, else from the one named id, and from nothing
-    when that leaves more than one or it may be left out; an ID the schema
-    ties to nothing has no entity, and nothing is guessed; actsOnSeveral
-    says which list of records a mutation acts on, and an edit of several
-    takes one version for each record in expectedVersion"
+  added: "how the record an operation acts on is worked out: from an ID the schema ties to the entity, else from the one named id, and from nothing when that leaves more than one or it may be left out; an ID the schema ties to nothing has no entity, and nothing is guessed; actsOnSeveral says which list of records a mutation acts on, and an edit of several takes one version for each record in expectedVersion"
   specialist-review:
     specialist: security
-    decision: "2026-12-27, edits of several records: a list counts only when
-      nothing on the way to it may be null, and the rule for one record is the
-      admin page's, by its marked values and its bare id. Earlier: 2026-12-26,
-      roles, edits and who ran what: approved as written."
-    why: "2026-12-27: A list that may be left out has no versions to compare.
-      Earlier: 2026-12-26: A wrong guess from the name id fails closed for an edit: the
-      record is not found and nothing is kept."
-    remaining-risk: "2026-12-26: For an operation that is not an edit, a
-      mislabelled id puts the wrong entity beside an ID in the record of who
-      ran what."
+    decision: "2026-12-27, edits of several records: a list counts only when nothing on the way to it may be null, and the rule for one record is the admin page's, by its marked values and its bare id. Earlier: 2026-12-26, roles, edits and who ran what: approved as written."
+    why: "2026-12-27: A list that may be left out has no versions to compare. Earlier: 2026-12-26: A wrong guess from the name id fails closed for an edit: the record is not found and nothing is kept."
+    remaining-risk: "2026-12-26: For an operation that is not an edit, a mislabelled id puts the wrong entity beside an ID in the record of who ran what."
     checked:
       - spec/api.d.ts, against the approved contract
     date: 2026-12-27
@@ -255,106 +147,26 @@ describeService:
   origin: own
   specialist-review:
     specialist: security
-    decision: "security-entity-without-spec-unchecked: upheld with a different
-      fix. The suggested check on `id: ID!` misses an author who forgets both
-      the `@spec` and the `id`, and a `@spec` whose path is mistyped. The
-      format already says which object types carry a path, so check that."
-    why: "security-entity-without-spec-unchecked: S1 says a service with sensitive
-      or secret properties refuses to start. If the type's entity is never
-      named, its sensitivity is never looked up and the service starts. A slip
-      by an author is exactly what S1 is there to catch. The same slip turns
-      off the rule that a link gives only an ID, so a linked record is
-      returned in full. The operation spec format requires the path on entity
-      and value types, and reserves the `Page` and `Payload` endings for
-      generated types. A schema that follows the format is never refused by
-      this."
-    remaining-risk: "security-entity-without-spec-unchecked: A plain field written
-      straight into a payload, page or error type isn't tied to any entity, so
-      its sensitivity isn't checked. So is an entity wrongly labelled a value
-      type."
+    decision: "2026-12-27, shared entities: approved, and it says it has seen no database. Earlier: security-entity-without-spec-unchecked: upheld with a different fix. The suggested check on `id: ID!` misses an author who forgets both the `@spec` and the `id`, and a `@spec` whose path is mistyped. The format already says which object types carry a path, so check that."
+    why: "2026-12-27: It throws on a spec it would misread, so nobody gets a description built from one. Earlier: security-entity-without-spec-unchecked: S1 says a service with sensitive or secret properties refuses to start. If the type's entity is never named, its sensitivity is never looked up and the service starts. A slip by an author is exactly what S1 is there to catch. The same slip turns off the rule that a link gives only an ID, so a linked record is returned in full. The operation spec format requires the path on entity and value types, and reserves the `Page` and `Payload` endings for generated types. A schema that follows the format is never refused by this."
+    remaining-risk: "security-entity-without-spec-unchecked: A plain field written straight into a payload, page or error type isn't tied to any entity, so its sensitivity isn't checked. So is an entity wrongly labelled a value type."
     checked:
-      - 'security-entity-without-spec-unchecked: Lines 404-408 and 464-473;
-        S1; all three fixture schemas; `isEntityType` in
-        `src/link-positions.ts:23-34`, which silently answers "not an entity"
-        today. The [operation spec
-        format](https://github.com/clarabstract/spec-component/blob/v0.3/references/operation-spec-format.md),
-        under "Types from entity specs" and "Names".'
-    date: 2026-12-15
+      - 'security-entity-without-spec-unchecked: Lines 404-408 and 464-473; S1; all three fixture schemas; `isEntityType` in `src/link-positions.ts:23-34`, which silently answers "not an entity" today. The [operation spec format](https://github.com/clarabstract/spec-component/blob/v0.3/references/operation-spec-format.md), under "Types from entity specs" and "Names".'
+    date: 2026-12-27
     outcome: decided
-  added: unchanged but for the edits it now describes and refuses
+  added: unchanged but for the edits it now describes and refuses, and the entities every tenant reads, which it now gives out
 ServiceCheck:
   origin: own
-  added: a mutation that changes a property and takes several IDs of that kind
-    of record as separate arguments, not as one list, is refused; an argument
-    that is neither the record's ID nor a new value has to say so with
-    @notNewValue; an edited entity's spec can't have a property of its own
-    named version; an operation that allows a role which the spec of a record
-    every tenant reads doesn't let make that change is refused at the start;
-    so is a second ID of the same kind of record beside the one or the list
-    being changed, even with @notNewValue, a spec that names a role the
-    service doesn't have, a shared record that links to a tenant's own, and a
-    spec that says who may write such records in a way the format doesn't allow
+  added: a mutation that changes a property and takes several IDs of that kind of record as separate arguments, not as one list, is refused; an argument that is neither the record's ID nor a new value has to say so with @notNewValue; an edited entity's spec can't have a property of its own named version; an operation that allows a role which the spec of a record every tenant reads doesn't let make that change is refused at the start; so is a second ID of the same kind of record beside the one or the list being changed, even with @notNewValue, a spec that names a role the service doesn't have, a shared record that links to a tenant's own, and a spec that says who may write such records in a way the format doesn't allow
   specialist-review:
     specialist: security
-    decision: "2026-12-27, the released format for shared records: belongs-to
-      and written-by are never read leniently, and anything the format does not
-      allow in them stops the start. Earlier: 2026-12-27, edits of several records: a mutation that changes
-      a property and takes any other ID that refers to the same entity, beside
-      the record or list it acts on, is refused, and @notNewValue on it is not
-      enough. The checks on shared records are approved as written. Earlier:
-      2026-12-26, roles, edits and who ran what: every argument of an
-      edit is the record's ID, a new value of one of its properties or marked
-      @notNewValue, and a mutation that both creates and changes a record by
-      its ID is always refused. Earlier:
-      security-entity-without-spec-unchecked: upheld with a different fix. The
-      suggested check on `id: ID!` misses an author who forgets both the
-      `@spec` and the `id`, and a `@spec` whose path is mistyped. The format
-      already says which object types carry a path, so check that.
-      security-entity-field-without-property: upheld."
-    why: "2026-12-27: Only the record or list acted on has its versions
-      compared, so the handler could change the others unnoticed. Earlier:
-      2026-12-26: A reference to another entity, or an input object that hid
-      its fields, let an edit go unprotected. Earlier:
-      security-entity-without-spec-unchecked: S1 says a service with sensitive
-      or secret properties refuses to start. If the type's entity is never
-      named, its sensitivity is never looked up and the service starts. A slip
-      by an author is exactly what S1 is there to catch. The same slip turns
-      off the rule that a link gives only an ID, so a linked record is
-      returned in full. The operation spec format requires the path on entity
-      and value types, and reserves the `Page` and `Payload` endings for
-      generated types. A schema that follows the format is never refused by
-      this. security-entity-field-without-property: S1 depends on the entity
-      spec covering what the service returns. The format already requires this
-      mapping: fields take their property's name in camelCase, and carry a
-      path when the name differs or when they expose a definition or a
-      calculated property. It also says the fields the framework adds, such as
-      timestamps, aren't declared, so only `id` is exempt."
-    remaining-risk: "2026-12-27: An ID with @notNewValue that refers to nothing
-      can still name a record the handler changes. Earlier: 2026-12-26: Not caught: a mutation that declares no change
-      and ties no argument, a record found by something other than an ID, a
-      second record reached through the first, and a handler that returns an
-      old version. Earlier: security-entity-without-spec-unchecked: A plain
-      field written straight into a payload, page or error type isn't tied to
-      any entity, so its sensitivity isn't checked. So is an entity wrongly
-      labelled a value type. security-entity-field-without-property: A
-      property listed with no sensitivity counts as `none`, because that is
-      the format's default. No check can tell that from a forgotten mark."
+    decision: "2026-12-27, the released format for shared records: belongs-to and written-by are never read leniently, and anything the format does not allow in them stops the start. Earlier: 2026-12-27, edits of several records: a mutation that changes a property and takes any other ID that refers to the same entity, beside the record or list it acts on, is refused, and @notNewValue on it is not enough. The checks on shared records are approved as written. Earlier: 2026-12-26, roles, edits and who ran what: every argument of an edit is the record's ID, a new value of one of its properties or marked @notNewValue, and a mutation that both creates and changes a record by its ID is always refused. Earlier: security-entity-without-spec-unchecked: upheld with a different fix. The suggested check on `id: ID!` misses an author who forgets both the `@spec` and the `id`, and a `@spec` whose path is mistyped. The format already says which object types carry a path, so check that. security-entity-field-without-property: upheld."
+    why: "2026-12-27: Only the record or list acted on has its versions compared, so the handler could change the others unnoticed. Earlier: 2026-12-26: A reference to another entity, or an input object that hid its fields, let an edit go unprotected. Earlier: security-entity-without-spec-unchecked: S1 says a service with sensitive or secret properties refuses to start. If the type's entity is never named, its sensitivity is never looked up and the service starts. A slip by an author is exactly what S1 is there to catch. The same slip turns off the rule that a link gives only an ID, so a linked record is returned in full. The operation spec format requires the path on entity and value types, and reserves the `Page` and `Payload` endings for generated types. A schema that follows the format is never refused by this. security-entity-field-without-property: S1 depends on the entity spec covering what the service returns. The format already requires this mapping: fields take their property's name in camelCase, and carry a path when the name differs or when they expose a definition or a calculated property. It also says the fields the framework adds, such as timestamps, aren't declared, so only `id` is exempt."
+    remaining-risk: "2026-12-27: An ID with @notNewValue that refers to nothing can still name a record the handler changes. Earlier: 2026-12-26: Not caught: a mutation that declares no change and ties no argument, a record found by something other than an ID, a second record reached through the first, and a handler that returns an old version. Earlier: security-entity-without-spec-unchecked: A plain field written straight into a payload, page or error type isn't tied to any entity, so its sensitivity isn't checked. So is an entity wrongly labelled a value type. security-entity-field-without-property: A property listed with no sensitivity counts as `none`, because that is the format's default. No check can tell that from a forgotten mark."
     checked:
       - spec/api.d.ts, against the approved contract
-      - 'security-entity-without-spec-unchecked: Lines 404-408 and 464-473;
-        S1; all three fixture schemas; `isEntityType` in
-        `src/link-positions.ts:23-34`, which silently answers "not an entity"
-        today. The [operation spec
-        format](https://github.com/clarabstract/spec-component/blob/v0.3/references/operation-spec-format.md),
-        under "Types from entity specs" and "Names".'
-      - "security-entity-field-without-property: The [operation spec
-        format](https://github.com/clarabstract/spec-component/blob/v0.3/refe\
-        rences/operation-spec-format.md), \"Object types\", and the [entity
-        spec
-        format](https://github.com/clarabstract/spec-component/blob/v0.3/refe\
-        rences/entity-spec-format.md), \"Defaults\" and \"properties\". The
-        bundle holds no entity spec files, so I couldn't run the rule against
-        the fixtures' own."
+      - 'security-entity-without-spec-unchecked: Lines 404-408 and 464-473; S1; all three fixture schemas; `isEntityType` in `src/link-positions.ts:23-34`, which silently answers "not an entity" today. The [operation spec format](https://github.com/clarabstract/spec-component/blob/v0.3/references/operation-spec-format.md), under "Types from entity specs" and "Names".'
+      - "security-entity-field-without-property: The [operation spec format](https://github.com/clarabstract/spec-component/blob/v0.3/references/operation-spec-format.md), \"Object types\", and the [entity spec format](https://github.com/clarabstract/spec-component/blob/v0.3/references/entity-spec-format.md), \"Defaults\" and \"properties\". The bundle holds no entity spec files, so I couldn't run the rule against the fixtures' own."
     date: 2026-12-27
     outcome: decided
 ServiceDefinitionError:
@@ -363,187 +175,69 @@ ServiceDefinitionError:
 StartupCheckError:
   origin: specialist
   specialist: security
-  decision: The start is refused when the login holds any right on the table of
-    who ran what but adding rows, however it got it, and when an edited
-    record's table or version cannot be read.
-  why: A handler can switch to a role its login belongs to, so rights through
-    such a role count too.
+  decision: The start is refused when the login holds any right on the table of who ran what but adding rows, however it got it, and when an edited record's table or version cannot be read.
+  why: A handler can switch to a role its login belongs to, so rights through such a role count too.
   checked:
     - spec/api.d.ts, against the approved contract
   date: 2026-12-26
 FailureRecord:
   origin: specialist
   specialist: security
-  decision: "security-failure-log-against-s3: upheld with a different fix. The
-    extra names are accepted. `type`, `code` and `stack` must be limited to
-    forms that can't carry a value."
-  why: "security-failure-log-against-s3: `name` and `code` are ordinary
-    properties. A handler that sets `code` to what the user typed puts it in
-    the log. A five-character pattern for SQLSTATE isn't enough, because a
-    postal code or a short name can match it, so a SQLSTATE counts only on
-    Postgres's own error. The reviewer's suggestion to remove the message and
-    then keep lines that parse as frames isn't safe by itself. A message can
-    contain a line that looks like a frame, and the stack's first lines don't
-    reliably match the error's current message. Keeping only the location
-    avoids having to separate message from frames. A function name can be a
-    value too, when a function is stored under a computed key. Chains of
-    causes can loop. Without a stop, one such error would hang the process
-    while it was being logged."
-  remaining-risk: "security-failure-log-against-s3: A schema author could write
-    a value into a constraint name, or code could be loaded from a path that
-    holds one. Neither is a value a caller sends."
+  decision: "security-failure-log-against-s3: upheld with a different fix. The extra names are accepted. `type`, `code` and `stack` must be limited to forms that can't carry a value."
+  why: "security-failure-log-against-s3: `name` and `code` are ordinary properties. A handler that sets `code` to what the user typed puts it in the log. A five-character pattern for SQLSTATE isn't enough, because a postal code or a short name can match it, so a SQLSTATE counts only on Postgres's own error. The reviewer's suggestion to remove the message and then keep lines that parse as frames isn't safe by itself. A message can contain a line that looks like a frame, and the stack's first lines don't reliably match the error's current message. Keeping only the location avoids having to separate message from frames. A function name can be a value too, when a function is stored under a computed key. Chains of causes can loop. Without a stop, one such error would hang the process while it was being logged."
+  remaining-risk: "security-failure-log-against-s3: A schema author could write a value into a constraint name, or code could be loaded from a path that holds one. Neither is a value a caller sends."
   checked:
-    - "security-failure-log-against-s3: Ran Node 26.13.0 on this machine: a
-      multi-line message put `at evil (secret-value:1:1)` into the stack as if
-      it were a frame; changing `name` after the error was made changed the
-      stack's first line; and a function stored under `ada@example.com`
-      appeared by that name in a frame. Node's documentation says the stack
-      [depends on V8's stack trace API](https://nodejs.org/api/errors.html),
-      whose [format code can replace](https://v8.dev/docs/stack-trace-api).
-      postgres.js 4.1.1 [copies Postgres's fields onto
-      `PostgresError`](https://github.com/porsager/postgres/blob/v4.1.1/src/e\
-      rrors.js), the detail with its row values included, and attaches the
-      query's parameters, so copying properties freely would break S3. Today's
-      `errorDetails` in `src/logging.ts:38-47` does that and must not be
-      carried over."
+    - "security-failure-log-against-s3: Ran Node 26.13.0 on this machine: a multi-line message put `at evil (secret-value:1:1)` into the stack as if it were a frame; changing `name` after the error was made changed the stack's first line; and a function stored under `ada@example.com` appeared by that name in a frame. Node's documentation says the stack [depends on V8's stack trace API](https://nodejs.org/api/errors.html), whose [format code can replace](https://v8.dev/docs/stack-trace-api). postgres.js 4.1.1 [copies Postgres's fields onto `PostgresError`](https://github.com/porsager/postgres/blob/v4.1.1/src/errors.js), the detail with its row values included, and attaches the query's parameters, so copying properties freely would break S3. Today's `errorDetails` in `src/logging.ts:38-47` does that and must not be carried over."
   date: 2026-12-15
 CommandRunnerOptions:
   origin: specialist
   specialist: security
-  decision: The one database address must go straight to the database and not
-    through a pooler, and whoever makes the pool sees to it, since the runner
-    can't tell. A promise from logFailure that rejects is ignored.
-  why: The startup check vouches only for the connection it ran on, and only a
-    direct address gives every connection of the pool the same login and
-    database. An unhandled rejection would end the process.
+  decision: The one database address must go straight to the database and not through a pooler, and whoever makes the pool sees to it, since the runner can't tell. A promise from logFailure that rejects is ignored.
+  why: The startup check vouches only for the connection it ran on, and only a direct address gives every connection of the pool the same login and database. An unhandled rejection would end the process.
   remaining-risk: "Nothing enforces it: a pooled address isn't refused."
   checked:
     - spec/api.d.ts, CommandRunnerOptions
     - spec/contracts/pg-tenant-guard/api.d.ts, assertTenantWall
-    - "security-log-failure-rejection: Node's
-      [`--unhandled-rejections`](https://nodejs.org/api/cli.html#--unhandled-\
-      rejectionsmode) default is `throw`: an unhandled rejection becomes an
-      uncaught exception."
+    - "security-log-failure-rejection: Node's [`--unhandled-rejections`](https://nodejs.org/api/cli.html#--unhandled-rejectionsmode) default is `throw`: an unhandled rejection becomes an uncaught exception."
   date: 2026-12-26
 CommandRunner:
   origin: own
-  added: an edit is checked and its record locked before the handler runs; an
-    edit of a record that isn't found still runs its handler, and is internal
-    if that ends ok; the message of an outdated edit; the roles that count
-    come from countedRoles, empty for a malformed caller; for an edit of
-    several records the runner locks them in the order of their IDs and
-    compares every version before the handler runs, so the handler can use
-    one plain UPDATE; one outdated record refuses the whole edit, without
-    saying which record it was; expectedVersion holds exactly the listed IDs,
-    each once, and its order counts when a keyed call is repeated; the
-    runner doesn't notice a handler changing records outside the list; a
-    missing version
-    sent as a variable is refused after the scope and role checks, as every
-    other missing variable is; the runner doesn't notice when a shared
-    table's policy lets a change touch no row
+  added: an edit is checked and its record locked before the handler runs; an edit of a record that isn't found still runs its handler, and is internal if that ends ok; the message of an outdated edit; the roles that count come from countedRoles, empty for a malformed caller; for an edit of several records the runner locks them in the order of their IDs and compares every version before the handler runs, so the handler can use one plain UPDATE; one outdated record refuses the whole edit, without saying which record it was; expectedVersion holds exactly the listed IDs, each once, and its order counts when a keyed call is repeated; the runner doesn't notice a handler changing records outside the list; a missing version sent as a variable is refused after the scope and role checks, as every other missing variable is; the runner doesn't notice when a shared table's policy lets a change touch no row
   specialist-review:
     specialist: security
-    decision: "2026-12-27: an edit of several records takes 1 to 1000, each once
-      and each with its version, checked after scope and roles. A response
-      over the limit undoes the whole transaction, the record of who ran it
-      included, and its refusal gives neither the size nor any of the answer.
-      Shared records are approved as written. Earlier: 2026-12-26, roles,
-      edits and who ran what: approved, with more than
-      one row for an ID made internal. The order of checks stays: scope,
-      roles, then variables, so a missing version sent as a variable is
-      refused after them. Earlier: 2026-12-26: a response over RESPONSE_LIMITS
-      is badInput and keeps nothing. 2026-12-26: introspection stays open to
-      any caller with a valid token, and its cost is bounded by fixed limits
-      on fields and nesting. Aliases below the root are allowed and count
-      toward the field limit, in place of the rule of one response key per
-      field. 2026-12-25: approved, before the change to late tx.rollback()
-      that Clara asked for on 2026-12-26. The driver's refusal is enough for
-      tenant isolation, and no refusal of the runner's own has to stay. The
-      time between the handler settling and the transaction ending is accepted
-      as documented. Replaces the addendum of 2026-12-22.
-      security-key-table-arguments: upheld. The table keeps a hash and never
-      the arguments. security-ended-transaction-missed-on-refusal: upheld, fix
-      made more precise, in the runner's contract alone. Whenever the handler
-      ran and the outcome would be a refusal, the runner first makes sure the
-      transaction is still the one it opened. Addendum 2026-12-22, replaced on
-      2026-12-25: the handler gets a tx the runner closes once the handler
-      settles, whatever the outcome, after waiting for its queries and before
-      the runner's and the guard's checks; a closed tx refuses a query when it
-      would be sent."
-    why: "2026-12-27: An empty list is often meant as all, and would run with no
-      version compared. The locks are taken before the handler could limit
-      the list. Earlier: 2026-12-26: Checking scope and role first tells a caller without them
-      less, and no check depends on whether the record exists. Two rows with
-      one ID would let the check vouch for the wrong one. Earlier:
-      security-key-table-arguments: S2 accepts one lasting copy of personal
-      values, in the result. Storing arguments would add a second one,
-      including values the result never returns. Comparing needs only
-      equality, so a hash is enough. Today's code already works this way.
-      Hashing the key and the user along with the arguments costs nothing, and
-      stops equal arguments from showing as equal hashes in different rows.
-      Today's code hashes the arguments alone."
-    remaining-risk: "2026-12-27: A handler can change records outside the list
-      unseen, and up to 1000 rows stay locked until the call ends. Earlier:
-      2026-12-26: What a handler does outside its transaction is
-      not undone. Earlier: security-ended-transaction-missed-on-refusal: The
-      check changes the answer, not the past: what the handler committed
-      stays. A held cursor it committed stays on the connection, and later
-      calls there end as internal until the connection is replaced. Not run
-      against Postgres; the decision rests on the contracts and the sources."
+    decision: "2026-12-27: an edit of several records takes 1 to 1000, each once and each with its version, checked after scope and roles. A response over the limit undoes the whole transaction, the record of who ran it included, and its refusal gives neither the size nor any of the answer. Shared records are approved as written. Earlier: 2026-12-26, roles, edits and who ran what: approved, with more than one row for an ID made internal. The order of checks stays: scope, roles, then variables, so a missing version sent as a variable is refused after them. Earlier: 2026-12-26: a response over RESPONSE_LIMITS is badInput and keeps nothing. 2026-12-26: introspection stays open to any caller with a valid token, and its cost is bounded by fixed limits on fields and nesting. Aliases below the root are allowed and count toward the field limit, in place of the rule of one response key per field. 2026-12-25: approved, before the change to late tx.rollback() that Clara asked for on 2026-12-26. The driver's refusal is enough for tenant isolation, and no refusal of the runner's own has to stay. The time between the handler settling and the transaction ending is accepted as documented. Replaces the addendum of 2026-12-22. security-key-table-arguments: upheld. The table keeps a hash and never the arguments. security-ended-transaction-missed-on-refusal: upheld, fix made more precise, in the runner's contract alone. Whenever the handler ran and the outcome would be a refusal, the runner first makes sure the transaction is still the one it opened. Addendum 2026-12-22, replaced on 2026-12-25: the handler gets a tx the runner closes once the handler settles, whatever the outcome, after waiting for its queries and before the runner's and the guard's checks; a closed tx refuses a query when it would be sent."
+    why: "2026-12-27: An empty list is often meant as all, and would run with no version compared. The locks are taken before the handler could limit the list. Earlier: 2026-12-26: Checking scope and role first tells a caller without them less, and no check depends on whether the record exists. Two rows with one ID would let the check vouch for the wrong one. Earlier: security-key-table-arguments: S2 accepts one lasting copy of personal values, in the result. Storing arguments would add a second one, including values the result never returns. Comparing needs only equality, so a hash is enough. Today's code already works this way. Hashing the key and the user along with the arguments costs nothing, and stops equal arguments from showing as equal hashes in different rows. Today's code hashes the arguments alone."
+    remaining-risk: "2026-12-27: A handler can change records outside the list unseen, and up to 1000 rows stay locked until the call ends. Earlier: 2026-12-26: What a handler does outside its transaction is not undone. Earlier: security-ended-transaction-missed-on-refusal: The check changes the answer, not the past: what the handler committed stays. A held cursor it committed stays on the connection, and later calls there end as internal until the connection is replaced. Not run against Postgres; the decision rests on the contracts and the sources."
     checked:
       - spec/api.d.ts, against the approved contract
       - src/runner.ts, src/caller.ts
-      - "security-key-table-arguments: Lines 172-174 and 786-789; S2;
-        `src/idempotency.ts:49` and `:91-93`."
+      - "security-key-table-arguments: Lines 172-174 and 786-789; S2; `src/idempotency.ts:49` and `:91-93`."
     date: 2026-12-27
     outcome: decided
   title: One outdated record stops a whole bulk edit
-  gets: Moving 20 items to another list in one action moves all 20 or none, and
-    never replaces somebody else's change. The handler needs only a plain
-    UPDATE.
-  costs: If one of the 20 changed since it was read, nothing moves, and the
-    refusal doesn't say which. The person or chat reads them again and
-    repeats, rarely with a few users (a guess). One edit takes at most 1000.
+  gets: Moving 20 items to another list in one action moves all 20 or none, and never replaces somebody else's change. The handler needs only a plain UPDATE.
+  costs: If one of the 20 changed since it was read, nothing moves, and the refusal doesn't say which. The person or chat reads them again and repeats, rarely with a few users (a guess). One edit takes at most 1000.
   alternative:
     text: Refuse the same way, but say which records had changed.
-    gets: Only those have to be read again and checked before the edit is
-      repeated.
-    costs: Every surface has to carry a list of IDs in this one refusal, which
-      none does today. It is more to build, and can be added later without
-      breaking anyone.
+    gets: Only those have to be read again and checked before the edit is repeated.
+    costs: Every surface has to carry a list of IDs in this one refusal, which none does today. It is more to build, and can be added later without breaking anyone.
 createCommandRunner:
   origin: own
-  added: that the database counts a version up is not checked yet, so without it
-    an outdated edit goes through
+  added: that the database counts a version up is not checked yet, so without it an outdated edit goes through; when the database keeps shared records' history, the runner tells pg-tenant-guard that table too
   specialist-review:
     specialist: security
-    decision: "2026-12-26, roles, edits and who ran what: approved without a check
-      that the database counts versions up, on conditions. It may be built
-      now, and a service with no edit may go online. One with an edit goes
-      online only after a code review has confirmed, table by table, a trigger
-      that raises the version on every change. The missing check comes with
-      the history library, and that change returns to security. Earlier:
-      2026-12-25: the two timeouts are a must, not a should, because they are
-      the only limit left, and the text says what neither ends. 2026-12-26:
-      with one database address there is no second connection to compare, so
-      the proof that two connections reach one database is retired."
-    why: "2026-12-26: The text says plainly what is not checked. Earlier: The
-      check runs on the connections handlers use, so nothing is left to
-      compare."
+    decision: "2026-12-29, shared history: telling the guard the history table when it exists is accepted, as long as the text names who checks its triggers. Earlier: 2026-12-26, roles, edits and who ran what: approved without a check that the database counts versions up, on conditions. It may be built now, and a service with no edit may go online. One with an edit goes online only after a code review has confirmed, table by table, a trigger that raises the version on every change. The missing check comes with the history library, and that change returns to security. Earlier: 2026-12-25: the two timeouts are a must, not a should, because they are the only limit left, and the text says what neither ends. 2026-12-26: with one database address there is no second connection to compare, so the proof that two connections reach one database is retired."
+    why: "2026-12-29: The guard leaves the triggers to whoever declares the table. Earlier: 2026-12-26: The text says plainly what is not checked. Earlier: The check runs on the connections handlers use, so nothing is left to compare."
     checked:
       - spec/api.d.ts, against the approved contract
     date: 2026-12-26
     outcome: decided
-    remaining-risk: "2026-12-26: Until then a table that does not count lets an
-      outdated edit through."
+    remaining-risk: "2026-12-26: Until then a table that does not count lets an outdated edit through."
 finding:depth-of-inline-fragment-unsaid:
   origin: specialist
   specialist: security
-  decision: "Upheld, with a different fix: an inline fragment's braces add a
-    level and a named spread adds none, as today's code counts."
-  why: If inline fragments added none, nesting would be bounded only by the
-    token count, and every later walk of the document would have to survive
-    it.
+  decision: "Upheld, with a different fix: an inline fragment's braces add a level and a named spread adds none, as today's code counts."
+  why: If inline fragments added none, nesting would be bounded only by the token count, and every later walk of the document would have to survive it.
   checked:
     - spec/api.d.ts, DOCUMENT_LIMITS
     - src/documents.ts
@@ -552,10 +246,8 @@ finding:depth-of-inline-fragment-unsaid:
 finding:direct-address-decided-for-host-and-setup:
   origin: specialist
   specialist: security
-  decision: Keep the direct address as a requirement, reworded to say what it is
-    for and that whoever makes the pool sees to it.
-  why: The runner's promise that what is checked is what handlers use holds only
-    for a direct address.
+  decision: Keep the direct address as a requirement, reworded to say what it is for and that whoever makes the pool sees to it.
+  why: The runner's promise that what is checked is what handlers use holds only for a direct address.
   checked:
     - spec/api.d.ts, CommandRunnerOptions
     - spec/contracts/pg-tenant-guard/api.d.ts
@@ -564,10 +256,8 @@ finding:direct-address-decided-for-host-and-setup:
 finding:response-limit-counts-no-numbers:
   origin: specialist
   specialist: security
-  decision: "Upheld: a number, true, false and null count the length of their
-    JSON text."
-  why: Every value now counts each time it appears, which bounds the whole
-    response to a small multiple of the limit.
+  decision: "Upheld: a number, true, false and null count the length of their JSON text."
+  why: Every value now counts each time it appears, which bounds the whole response to a small multiple of the limit.
   checked:
     - spec/api.d.ts, RESPONSE_LIMITS, by arithmetic and not by a run
   date: 2026-12-26
@@ -576,8 +266,7 @@ finding:response-limit-result-not-counted-reads-wrong:
   origin: specialist
   specialist: security
   decision: "Upheld: the limit stays on every call, and the text says so."
-  why: A generated document selects each field once, so refusing by its response
-    bounds the other surfaces as well.
+  why: A generated document selects each field once, so refusing by its response bounds the other surfaces as well.
   checked:
     - spec/api.d.ts, ExecuteResult
     - src/runner.ts
@@ -587,8 +276,7 @@ finding:full-introspection-may-never-fit-response-limit:
   origin: specialist
   specialist: security
   decision: "Upheld: no start check; the introspection paragraph names the limit."
-  why: A refused introspection is safe and visible, and a very large schema can
-    still be read type by type.
+  why: A refused introspection is safe and visible, and a very large schema can still be read type by type.
   checked:
     - spec/api.d.ts, execute
   date: 2026-12-26
@@ -596,10 +284,8 @@ finding:full-introspection-may-never-fit-response-limit:
 finding:response-limit-marker-names-refuse-before-run:
   origin: specialist
   specialist: security
-  decision: "Upheld: the marker stays partial and says what is refused only once
-    the size is known."
-  why: The size of a response depends on the data, so it is not known before the
-    handler runs.
+  decision: "Upheld: the marker stays partial and says what is refused only once the size is known."
+  why: The size of a response depends on the data, so it is not known before the handler runs.
   checked:
     - framework-runtime:requirements.graphql.one-operation-per-document
   date: 2026-12-26
@@ -607,32 +293,18 @@ finding:response-limit-marker-names-refuse-before-run:
 EDIT_LIMITS:
   origin: specialist
   specialist: security
-  decision: One edit takes at most 1000 records. Another number would do, but
-    there has to be a fixed one.
-  why: The runner locks and compares every record before the handler runs, so a
-    handler can't limit the list, and each record's ID is kept for good in the
-    record of who ran what.
-  remaining-risk: Up to 1000 rows stay locked until the call ends, which only
-    the login's timeouts limit.
+  decision: One edit takes at most 1000 records. Another number would do, but there has to be a fixed one.
+  why: The runner locks and compares every record before the handler runs, so a handler can't limit the list, and each record's ID is kept for good in the record of who ran what.
+  remaining-risk: Up to 1000 rows stay locked until the call ends, which only the login's timeouts limit.
   checked:
     - spec/api.d.ts, execute and OPERATION_RUN_TABLE_SQL
   date: 2026-12-27
 OPERATION_RUN_TABLE_SQL:
   origin: specialist
   specialist: security
-  decision: The ID of each run is a random UUID, never the idempotency key and
-    never worked out from the user or the tenant. The login may only add rows. Only values of the type ID are kept, as
-    UUIDs, and never a text, a version or a key. Links inside a returned
-    record, and IDs the schema ties to nothing, are left out. The time is when
-    the transaction began.
-  why: Nothing reads the table through the service, and with the right to read
-    it a handler's mistake could show who touched which record. An id field of
-    another type could have carried text in.
-  remaining-risk: A handler can add false rows in its own tenant, a caller can
-    have an ID recorded that names nothing, and rows are never removed. For
-    calls that overlap, the order of the times is not the order of the
-    changes. That a plain INSERT needs no SELECT under forced row-level
-    security is to be confirmed by the first database test.
+  decision: The ID of each run is a random UUID, never the idempotency key and never worked out from the user or the tenant. The login may only add rows. Only values of the type ID are kept, as UUIDs, and never a text, a version or a key. Links inside a returned record, and IDs the schema ties to nothing, are left out. The time is when the transaction began.
+  why: Nothing reads the table through the service, and with the right to read it a handler's mistake could show who touched which record. An id field of another type could have carried text in.
+  remaining-risk: A handler can add false rows in its own tenant, a caller can have an ID recorded that names nothing, and rows are never removed. For calls that overlap, the order of the times is not the order of the changes. That a plain INSERT needs no SELECT under forced row-level security is to be confirmed by the first database test.
   checked:
     - spec/api.d.ts, against the approved contract
     - src/idempotency.ts, src/startup-check.ts
@@ -640,12 +312,8 @@ OPERATION_RUN_TABLE_SQL:
 finding:refers-to-an-entity-unclear:
   origin: specialist
   specialist: security
-  decision: Upheld. Only a reference to the entity itself picks the record an
-    operation acts on, or keeps a returned ID. A given ID that refers to a
-    link property is still kept, under the linked entity.
-  why: An ID that refers to a link property is that property's new value. Taken
-    for the record's own ID, it would have the version of the wrong record
-    checked.
+  decision: Upheld. Only a reference to the entity itself picks the record an operation acts on, or keeps a returned ID. A given ID that refers to a link property is still kept, under the linked entity.
+  why: An ID that refers to a link property is that property's new value. Taken for the record's own ID, it would have the version of the wrong record checked.
   remaining-risk: A returned ID that refers to a property is not recorded.
   checked:
     - spec/api.d.ts, actsOn, takesIdOf and OPERATION_RUN_TABLE_SQL

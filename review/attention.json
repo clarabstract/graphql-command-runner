@@ -3,18 +3,18 @@
   "reviewer": "clara",
   "skill": "spec-component",
   "scope": "graphql-command-runner",
-  "rated": "2026-12-28T02:57:37.617Z",
+  "rated": "2026-12-29T16:33:48.498Z",
   "items": {
     "OUTCOME_CODES": {
       "factors": {
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "The outdated outcome is required and security approved it; the code chosen for it on each surface is the writer's"
+          "why": "The requirement asks for a code for an outdated edit and security approved the outcome; which code each surface uses is the writer's"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Each code is the usual one for a conflict, and sharing codes with a declared error matches the requirement"
+          "why": "Conventional conflict codes, shared with a declared error as the requirement allows"
         },
         "impact": {
           "value": "medium",
@@ -22,10 +22,11 @@
         },
         "leverage": {
           "value": "medium",
-          "why": "General API design, with conventional values and little to choose"
+          "why": "General API design with conventional values and little to choose"
         }
       },
       "specialist": null,
+      "of": "E7wXM2Rh3IoCwxQ8",
       "level": "skip",
       "route": "reviewer",
       "step": 4
@@ -35,15 +36,15 @@
         "decided": {
           "value": "yes",
           "origin": "specialist",
-          "why": "The security specialist, which decides alone, fixed the three limits and how each is counted"
+          "why": "Security set the limits and how each is counted"
         },
         "uncertainty": {
           "value": "low",
-          "why": "The text matches the decision and the order in which the limits apply"
+          "why": "The text matches the recorded decision"
         },
         "impact": {
           "value": "medium",
-          "why": "Decides which documents are refused and which services start; raising a fixed number later is compatible"
+          "why": "Decides which documents are refused; raising a fixed number later is compatible"
         },
         "leverage": {
           "value": "low",
@@ -51,6 +52,7 @@
         }
       },
       "specialist": null,
+      "of": "09tLSbVhx__vSWaW",
       "level": "skip",
       "route": "reviewer",
       "step": 1
@@ -60,22 +62,23 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "The only change, the expected version counting among the hashed arguments, is a security condition"
+          "why": "The added part, the expected version among the hashed arguments, sits inside what security upheld about the hash"
         },
         "uncertainty": {
           "value": "low",
-          "why": "It restates that condition and the retry requirement"
+          "why": "It follows from what makes a repeated edit the same call"
         },
         "impact": {
           "value": "low",
-          "why": "A comment on what is hashed; the table is as before"
+          "why": "A statement of what is hashed; the table keeps the same shape"
         },
         "leverage": {
           "value": "low",
-          "why": "Nothing new to choose"
+          "why": "Security territory with nothing left to choose"
         }
       },
       "specialist": null,
+      "of": "ghgRvrCS6LoPi68w",
       "level": "skip",
       "route": "reviewer",
       "step": 4
@@ -85,22 +88,23 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Which roles count is required, and security set that the runner alone drops them and approved the text"
+          "why": "Security approved the shape and that the runner alone drops roles that do not count"
         },
         "uncertainty": {
           "value": "low",
-          "why": "The text matches the requirement and the sign-in conditions"
+          "why": "The text matches that decision and the sign-in requirement"
         },
         "impact": {
           "value": "high",
-          "why": "The identity input of every call, shared with the token check"
+          "why": "The identity input of every call, at high stakes"
         },
         "leverage": {
           "value": "low",
-          "why": "Security, which decides alone, covered the change"
+          "why": "Security, which decides alone, decided it"
         }
       },
       "specialist": null,
+      "of": "R2iUdhycnwycJ2wV",
       "level": "skip",
       "route": "reviewer",
       "step": 4
@@ -110,25 +114,26 @@
         "decided": {
           "value": "partly",
           "origin": "from-solution",
+          "why": "Restates the bad-input requirement and adds that the message reaches the caller as written",
           "requirements": [
             "framework-runtime:requirements.errors.codes-per-surface"
-          ],
-          "why": "Restates the bad-input requirement and adds that the message reaches the caller as written"
+          ]
         },
         "uncertainty": {
           "value": "low",
-          "why": "The added part is the obvious way to carry a refusal message"
+          "why": "The obvious way to carry a refusal message"
         },
         "impact": {
           "value": "low",
-          "why": "A small class, easy to change"
+          "why": "A small class that is easy to change"
         },
         "leverage": {
           "value": "low",
-          "why": "No product choice beyond what the requirement says"
+          "why": "No product choice beyond the requirement"
         }
       },
       "specialist": null,
+      "of": "0lubyEfmm8-uVwWr",
       "level": "skip",
       "route": "reviewer",
       "step": 4
@@ -138,14 +143,14 @@
         "decided": {
           "value": "partly",
           "origin": "from-solution",
+          "why": "Follows the ID requirement; the ordering guarantees per process and across processes are added",
           "requirements": [
             "framework-runtime:requirements.values.wire-forms"
-          ],
-          "why": "Follows the ID requirement and the plan's UUIDv7 choice; adds per-process ordering and millisecond ordering across processes"
+          ]
         },
         "uncertainty": {
           "value": "low",
-          "why": "The ordering guarantees are what UUIDv7 gives"
+          "why": "The guarantees are those a version 7 UUID gives"
         },
         "impact": {
           "value": "low",
@@ -157,6 +162,7 @@
         }
       },
       "specialist": null,
+      "of": "KFBbZD1GDoQIb9nR",
       "level": "skip",
       "route": "reviewer",
       "step": 4
@@ -166,22 +172,23 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Security approved the marks and shared records; finding tables by the entity name is still the writer's choice"
+          "why": "Security approved the marks and shared records; finding tables by the entity name is the writer's choice"
         },
         "uncertainty": {
           "value": "medium",
-          "why": "No source for naming editable and shared tables after the entity; declaring table names is a real alternative"
+          "why": "No source for naming tables after the entity, and declaring table names is a real alternative"
         },
         "impact": {
           "value": "medium",
-          "why": "Every service's migrations must follow the table and column names, and renaming tables later needs a migration"
+          "why": "Every service's migrations follow the table and column names"
         },
         "leverage": {
           "value": "medium",
-          "why": "General architecture and what a service author must write, in one small corner"
+          "why": "General architecture and what a service author writes, in one small corner"
         }
       },
       "specialist": null,
+      "of": "MCfZc44HB2wMiftZ",
       "level": "maybe",
       "route": "reviewer",
       "step": 3
@@ -191,22 +198,23 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "The admin scope and chat marks are required and security approved them; the field shapes are the writer's"
+          "why": "Security decided who the shared list is for and what a setup may grant; a separate list and the chat flag are the writer's shape"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Two plain fields that follow the requirement"
+          "why": "A separate list suits its separate audience, and the other fields follow requirements"
         },
         "impact": {
           "value": "medium",
-          "why": "The host, surfaces and admin page build on it, and fields can be added later"
+          "why": "Surfaces, the setup and the admin page build on it; fields can be added later"
         },
         "leverage": {
           "value": "low",
-          "why": "Security covered the added part, and the shape leaves little to choose"
+          "why": "Security covered the added rules, and the shape leaves little to choose"
         }
       },
       "specialist": null,
+      "of": "l_acklQKhYEbIf6E",
       "level": "skip",
       "route": "reviewer",
       "step": 4
@@ -216,22 +224,23 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Only the required edit refusals and which part of the framework does the rest are newly said"
+          "why": "Security approved giving out the shared entities; the new paragraph says why and points to the field"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Markers and a sentence that match the new checks"
+          "why": "It matches the new field and the requirement it cites"
         },
         "impact": {
           "value": "low",
-          "why": "No behaviour of its own changes here"
+          "why": "The behaviour is set out on the description types; this text is easy to change"
         },
         "leverage": {
           "value": "low",
-          "why": "Nothing to choose"
+          "why": "Security covered what is given out, and nothing else is chosen here"
         }
       },
       "specialist": null,
+      "of": "GuDwuODrTqRdU8RE",
       "level": "skip",
       "route": "reviewer",
       "step": 4
@@ -241,11 +250,11 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Lists with a version each are now allowed, as the reviewer asked; security decided what else is refused"
+          "why": "Security decided the refusals around edits and shared records and approved them"
         },
         "uncertainty": {
           "value": "low",
-          "why": "The remaining refusals follow the requirement and the security decisions"
+          "why": "The refusals follow the requirements and those decisions"
         },
         "impact": {
           "value": "medium",
@@ -257,6 +266,7 @@
         }
       },
       "specialist": null,
+      "of": "XAi298ZH-Wp2x_3e",
       "level": "skip",
       "route": "reviewer",
       "step": 4
@@ -266,11 +276,11 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Only reference tags for requirements the new checks serve are added"
+          "why": "Only tags for requirements the checks serve are added"
         },
         "uncertainty": {
           "value": "low",
-          "why": "The tags match the new checks"
+          "why": "The tags match the checks listed"
         },
         "impact": {
           "value": "low",
@@ -282,6 +292,7 @@
         }
       },
       "specialist": null,
+      "of": "JgF1A-l5aIVx1V4m",
       "level": "skip",
       "route": "reviewer",
       "step": 4
@@ -291,40 +302,15 @@
         "decided": {
           "value": "yes",
           "origin": "specialist",
-          "why": "Security decided when the start is refused; only the two reason names are the writer's"
+          "why": "Security decided when the start is refused"
         },
         "uncertainty": {
           "value": "low",
-          "why": "The text matches that decision"
+          "why": "The class carries the reason and hides the address, as the decision needs"
         },
         "impact": {
           "value": "medium",
-          "why": "Guards the record of who ran what at startup"
-        },
-        "leverage": {
-          "value": "low",
-          "why": "Security, which decides alone, covered it"
-        }
-      },
-      "specialist": null,
-      "level": "skip",
-      "route": "reviewer",
-      "step": 1
-    },
-    "FailureRecord": {
-      "factors": {
-        "decided": {
-          "value": "partly",
-          "origin": "specialist",
-          "why": "The specialist decided the fields and limits; the only change drops a code the runner can no longer log"
-        },
-        "uncertainty": {
-          "value": "low",
-          "why": "The code belonged to the 5-second wait that the 2026-12-25 decision removed"
-        },
-        "impact": {
-          "value": "low",
-          "why": "One value fewer in a log record, easy to restore"
+          "why": "Callers may match on the reason, and more can be added"
         },
         "leverage": {
           "value": "low",
@@ -332,31 +318,59 @@
         }
       },
       "specialist": null,
+      "of": "tFB0hjylkNE-K_xJ",
       "level": "skip",
       "route": "reviewer",
-      "step": 4
+      "step": 1
+    },
+    "FailureRecord": {
+      "factors": {
+        "decided": {
+          "value": "yes",
+          "origin": "specialist",
+          "why": "Security decided the fields and the forms each is limited to"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "The text matches the decision"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "What every service writes to its log on a failure"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "A specialist that decides alone covered the item"
+        }
+      },
+      "specialist": null,
+      "of": "Z-3s0eRCY-vuz-el",
+      "level": "skip",
+      "route": "reviewer",
+      "step": 1
     },
     "CommandRunnerOptions": {
       "factors": {
         "decided": {
           "value": "yes",
           "origin": "specialist",
-          "why": "The security specialist, which decides alone, settled the direct-address requirement and who sees to it"
+          "why": "Security settled the direct database address and who sees to it"
         },
         "uncertainty": {
           "value": "low",
-          "why": "The text says why, that nothing enforces it and who must"
+          "why": "The reason and the responsibility are stated"
         },
         "impact": {
           "value": "high",
-          "why": "Every handler of every service is written against this, and the startup check relies on the address"
+          "why": "Every service is built on these options, at high stakes"
         },
         "leverage": {
           "value": "low",
-          "why": "A specialist that decides alone covered the changed part"
+          "why": "A specialist that decides alone covered the item"
         }
       },
       "specialist": null,
+      "of": "goOosHrGXRZjB6_-",
       "level": "skip",
       "route": "reviewer",
       "step": 1
@@ -366,22 +380,23 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Lists with versions are the reviewer's; the runner doing the whole check, and a refusal naming no record, are the writer's"
+          "why": "Security approved the edit checks; the runner doing the whole version check, and a refusal naming no record, are the writer's"
         },
         "uncertainty": {
           "value": "medium",
-          "why": "The reviewer spoke of the update SQL honouring versions; naming the changed records in a refusal isn't weighed"
+          "why": "Naming the changed records in a refusal is a real alternative with no source for leaving it out"
         },
         "impact": {
           "value": "medium",
-          "why": "Fixes how handlers write bulk updates and what a caller learns when one is refused"
+          "why": "Fixes how handlers write bulk updates and what a caller learns on refusal; names can be added later"
         },
         "leverage": {
           "value": "low",
-          "why": "Security, which decides alone, covered the item"
+          "why": "Security, which decides alone, decided the item"
         }
       },
       "specialist": null,
+      "of": "ezIDolUEuLU4nClV",
       "level": "maybe",
       "route": "reviewer",
       "step": 3
@@ -391,22 +406,23 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Security approved leaving the version-counting check out; telling the startup check about shared tables follows the requirement"
+          "why": "Security approved the version check, timeouts and telling the guard the history table; finding it by its fixed name is the writer's."
         },
         "uncertainty": {
           "value": "low",
-          "why": "The gap is stated plainly and was decided knowingly"
+          "why": "The text says when the history table is passed on, what is not checked and who checks its triggers, as security asked."
         },
         "impact": {
           "value": "high",
-          "why": "On a table that does not count versions, an outdated edit silently goes through"
+          "why": "The start gate of every service, at high stakes."
         },
         "leverage": {
-          "value": "low",
-          "why": "Security, which decides alone, decided it"
+          "value": "medium",
+          "why": "Ties the runner to another package's table name, a small architecture point; the access side is security's and decided."
         }
       },
       "specialist": null,
+      "of": "YLvyvjfEfzLtIY3V",
       "level": "skip",
       "route": "reviewer",
       "step": 4
@@ -414,24 +430,25 @@
     "SpecItem": {
       "factors": {
         "decided": {
-          "value": "partly",
+          "value": "no",
           "origin": "own",
-          "why": "The requirements ask for entity data to be given out; the six kinds of reference and their spec-key naming are the agent's"
+          "why": "The record names nothing added; the kinds of reference and their spec-key naming are the writer's"
         },
         "uncertainty": {
           "value": "low",
-          "why": "The kinds follow what an entity spec holds; rules and definitions are deliberately left out and read as null"
+          "why": "The kinds follow what an entity spec holds, and what is left out reads as null"
         },
         "impact": {
           "value": "medium",
-          "why": "Every reference in the description uses it, and a new kind later breaks code that handles each one"
+          "why": "Every reference in the description uses it, and a new kind touches code that handles each one"
         },
         "leverage": {
           "value": "medium",
-          "why": "Shape of a data contract between the framework's own parts; no user-facing choice"
+          "why": "Data contract between the framework's own parts, with no user-facing choice"
         }
       },
       "specialist": null,
+      "of": "4OqaIIdhC_cH9eb9",
       "level": "skip",
       "route": "reviewer",
       "step": 4
@@ -439,17 +456,17 @@
     "LabelPart": {
       "factors": {
         "decided": {
-          "value": "partly",
+          "value": "no",
           "origin": "own",
-          "why": "The plan has the label as text with properties in it; splitting it into text and property parts is the agent's"
+          "why": "The record names nothing added; splitting a label into text and property parts is the writer's"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Two kinds cover text and properties, and a link is marked on the property part"
+          "why": "Two kinds cover text and properties, with links marked on the property part"
         },
         "impact": {
           "value": "low",
-          "why": "Read only by the framework's own parts and easy to extend"
+          "why": "Read by the framework's own parts and easy to extend"
         },
         "leverage": {
           "value": "medium",
@@ -457,6 +474,7 @@
         }
       },
       "specialist": null,
+      "of": "l8ew32if7Cm9-m9v",
       "level": "skip",
       "route": "reviewer",
       "step": 4
@@ -466,22 +484,23 @@
         "decided": {
           "value": "yes",
           "origin": "specialist",
-          "why": "The security specialist, which decides alone, approved the item with exact wording now in the contract"
+          "why": "Security approved it with exact wording now in the contract"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Handling, audience and linked-label marking are stated, and what the runner does not enforce is said"
+          "why": "Handling, audience and marking of linked labels are stated"
         },
         "impact": {
           "value": "medium",
-          "why": "Whatever shows or logs a label must follow these conditions"
+          "why": "Whatever shows or logs a label follows these conditions"
         },
         "leverage": {
           "value": "low",
-          "why": "Covered by the security specialist"
+          "why": "A specialist that decides alone covered the item"
         }
       },
       "specialist": null,
+      "of": "sGGw-y8cqmhhknff",
       "level": "skip",
       "route": "reviewer",
       "step": 1
@@ -489,9 +508,9 @@
     "EntityDescription": {
       "factors": {
         "decided": {
-          "value": "partly",
+          "value": "no",
           "origin": "own",
-          "why": "Security settled the plain-text and signed-in rules; the plan asks for the contents, and the field shapes are the agent's"
+          "why": "Security settled the plain-text and signed-in rules; the field shapes are the writer's, with nothing named as added"
         },
         "uncertainty": {
           "value": "low",
@@ -499,14 +518,15 @@
         },
         "impact": {
           "value": "medium",
-          "why": "The admin UI builds on the shape, and adding fields later is compatible"
+          "why": "The admin page builds on the shape, and adding fields later is compatible"
         },
         "leverage": {
           "value": "medium",
-          "why": "Data contract that follows the entity spec format; no user-facing choice left"
+          "why": "Data contract following the entity spec format, with no user-facing choice"
         }
       },
       "specialist": null,
+      "of": "DkKdOxFUNPISEbHm",
       "level": "skip",
       "route": "reviewer",
       "step": 4
@@ -516,11 +536,11 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Security decided an input field refers only by its own path; the ID-taking member field and the version rule are the writer's"
+          "why": "The ID an input field takes and that a version field refers to nothing are the writer's additions"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Both follow from the rules for operation arguments and from version not being in the entity spec"
+          "why": "Both follow from the rules for operation arguments and the entity spec"
         },
         "impact": {
           "value": "medium",
@@ -532,6 +552,7 @@
         }
       },
       "specialist": null,
+      "of": "Ft9KQ7y6cEEv4wEn",
       "level": "skip",
       "route": "reviewer",
       "step": 4
@@ -541,7 +562,7 @@
         "decided": {
           "value": "partly",
           "origin": "own",
-          "why": "Lists with a version each are the reviewer's idea; security decided which values and lists count"
+          "why": "Security decided which values and lists pick the records an operation acts on"
         },
         "uncertainty": {
           "value": "low",
@@ -557,6 +578,7 @@
         }
       },
       "specialist": null,
+      "of": "4RpD5iL372Dy4wR7",
       "level": "skip",
       "route": "reviewer",
       "step": 4
@@ -564,17 +586,17 @@
     "RESPONSE_LIMITS": {
       "factors": {
         "decided": {
-          "value": "partly",
+          "value": "yes",
           "origin": "specialist",
-          "why": "Security fixed the number, the counting and every surface; that the response as text is at most several times the limit is beyond its decision"
+          "why": "Security set the number, what is counted and that it holds on every surface"
         },
         "uncertainty": {
-          "value": "medium",
-          "why": "Empty strings count nothing but still take up text, so a list of them under many aliases isn't held to that multiple"
+          "value": "low",
+          "why": "The counting and the refusal match the decision"
         },
         "impact": {
-          "value": "low",
-          "why": "Needs very long stored lists of empty strings; the sentence or the count is easy to change"
+          "value": "medium",
+          "why": "Decides which answers are refused; the number can be raised later"
         },
         "leverage": {
           "value": "low",
@@ -582,24 +604,25 @@
         }
       },
       "specialist": null,
-      "level": "maybe",
+      "of": "LYsrkUFCzcflY55b",
+      "level": "skip",
       "route": "reviewer",
-      "step": 3
+      "step": 1
     },
     "OPERATION_RUN_TABLE_SQL": {
       "factors": {
         "decided": {
-          "value": "partly",
+          "value": "yes",
           "origin": "specialist",
-          "why": "Security decided rights, what is kept, the time and the random run ID; column shapes follow the requirement"
+          "why": "Security set the rights, what is kept, the run ID and the time"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Columns follow the requirement one for one and the reference rule is now settled"
+          "why": "Columns and reference rules match the decision and the requirement"
         },
         "impact": {
           "value": "medium",
-          "why": "A permanent table in every service database, changed later only by migration"
+          "why": "A lasting table in every service database, changed only by migration"
         },
         "leverage": {
           "value": "low",
@@ -607,16 +630,17 @@
         }
       },
       "specialist": null,
+      "of": "LYSWd_2K1NPOymUr",
       "level": "skip",
       "route": "reviewer",
-      "step": 4
+      "step": 1
     },
     "EDIT_LIMITS": {
       "factors": {
         "decided": {
           "value": "yes",
           "origin": "specialist",
-          "why": "The security specialist, which decides alone, set the 1000 records and that the number is fixed"
+          "why": "Security set the 1000 records and that the number is fixed"
         },
         "uncertainty": {
           "value": "low",
@@ -624,7 +648,7 @@
         },
         "impact": {
           "value": "medium",
-          "why": "A larger edit is refused on every surface; raising the number later is compatible"
+          "why": "A larger edit is refused; raising the number later is compatible"
         },
         "leverage": {
           "value": "low",
@@ -632,6 +656,7 @@
         }
       },
       "specialist": null,
+      "of": "5AsHMjxxCJ01HHMd",
       "level": "skip",
       "route": "reviewer",
       "step": 1

@@ -13,3 +13,4 @@ findings/
 # Working copies used while writing the contract, not part of it.
 spec/conventions/
 !review/verdicts.yaml
+!review/rated-contract.json
