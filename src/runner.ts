@@ -149,7 +149,14 @@ function readSchemas(given: unknown, problems: Problems): readonly string[] {
  *   handlers use. There is no second connection to name. It is told
  *   the table of each shared entity, and the roles its spec lets add
  *   to it, change it and remove from it, each once. A table that is
- *   missing or doesn't match is a gap like any other.
+ *   missing or doesn't match is a gap like any other. When the
+ *   database has a table or view named
+ *   `record_history.shared_record_version`, where pg-record-history
+ *   keeps shared records' history, it is told that one too, as a
+ *   table only triggers add to. The runner doesn't check those
+ *   triggers: whoever makes a table keep history has
+ *   pg-record-history's `readTrackedTables` run at startup, as the
+ *   service's login, before the service serves anything.
  * - When a mutation takes `idempotencyKey`, the key table must be
  *   there and usable by the login.
  * - When there is a mutation, the `operation_run` table must be

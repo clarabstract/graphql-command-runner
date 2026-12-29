@@ -38,7 +38,7 @@ function poolFailed(error: unknown): Error {
   return new StartupCheckError('pool_failed', `The service's pool, sql, failed during the startup check${code ? ` (${code})` : ''}.`);
 }
 
-/** The table of each shared entity, as pg-tenant-guard takes it. */
+/** The table of each shared entity, and of their history when there is one, as pg-tenant-guard takes it. */
 async function sharedTables({ sql, schemas, shared }: StartupCheck): Promise<SharedTable[]> {
   const tables: SharedTable[] = [];
   for (const { table: name, add, change, remove } of shared) {
@@ -46,7 +46,21 @@ async function sharedTables({ sql, schemas, shared }: StartupCheck): Promise<Sha
     const schema = (await findTable(sql, schemas, name))?.schema ?? schemas[0]!;
     tables.push({ schema, name, insert: add, update: change, delete: remove });
   }
+  if (!tables.some((t) => t.schema === SHARED_HISTORY.schema && t.name === SHARED_HISTORY.name) && (await keepsSharedHistory(sql))) {
+    tables.push(SHARED_HISTORY);
+  }
   return tables;
+}
+
+/** Where pg-record-history keeps what shared records held. Its triggers add the rows, with the rights of the service's login. */
+const SHARED_HISTORY: SharedTable = { schema: 'record_history', name: 'shared_record_version', insert: 'triggers', update: [], delete: [] };
+
+/** Whether the database has `SHARED_HISTORY`, found by name so that it works also when the login has no rights on the schema. */
+async function keepsSharedHistory(sql: Sql): Promise<boolean> {
+  const found = await sql`
+    select 1 from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = ${SHARED_HISTORY.schema!}::text and c.relname = ${SHARED_HISTORY.name}::text and c.relkind in ('r', 'p', 'f', 'v', 'm')`;
+  return found.length > 0;
 }
 
 /** Why an edit of `entity` couldn't be checked against its record's version, or undefined when it can. */

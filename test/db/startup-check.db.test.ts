@@ -2,7 +2,9 @@
 // runner itself uses. The tenant wall is pg-tenant-guard's, and is tested there.
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import net from 'node:net';
+import { TenantWallError } from 'pg-tenant-guard';
 import { IDEMPOTENCY_KEY_TABLE_SQL, OPERATION_RUN_TABLE_SQL, StartupCheckError, type StartupCheckFailure } from '../../src/index.ts';
 import { checkDatabase } from '../../src/startup-check.ts';
 import { notesTable } from '../fixtures/notes/service.ts';
@@ -104,5 +106,82 @@ describe('the startup check of the idempotency key table', () => {
     await notes.db.migrate('DROP TABLE IF EXISTS idempotency_key');
     const schema = 'enum Role { MEMBER } type Query { ping: String! @allow(roles: [MEMBER]) }';
     await notes.start({}, { name: 'pinger', schema, entitySpecs: [], handlers: { ping: () => 'pong' } });
+  });
+});
+
+describe('the startup check of a table named like the history of shared records', () => {
+  const TABLE = 'record_history.shared_record_version';
+  const HISTORY = `CREATE SCHEMA record_history; CREATE TABLE ${TABLE} (id int);
+    ALTER TABLE ${TABLE} ENABLE ROW LEVEL SECURITY; ALTER TABLE ${TABLE} FORCE ROW LEVEL SECURITY;
+    CREATE POLICY r ON ${TABLE} FOR SELECT USING (true);
+    CREATE POLICY a ON ${TABLE} FOR INSERT WITH CHECK (pg_trigger_depth() > 0);
+    CREATE POLICY d ON ${TABLE} FOR DELETE TO CURRENT_USER USING (true);`;
+  const GRANTS = `GRANT USAGE ON SCHEMA record_history TO ${ROLES.service}; GRANT SELECT, INSERT ON ${TABLE} TO ${ROLES.service};`;
+  let notes: NotesDatabase;
+  before(async () => {
+    notes = await createNotesDatabase('history_name');
+  });
+  after(() => notes.db.drop());
+
+  const gaps = (...expected: string[]) => (error: unknown) => {
+    assert.ok(error instanceof TenantWallError, String(error));
+    assert.deepEqual(error.gaps.map((g) => `${g.check} ${g.object}`), expected);
+    return true;
+  };
+  const make = (sql: string) => notes.db.migrate(`DROP SCHEMA IF EXISTS record_history CASCADE; ${sql}`);
+
+  it('starts when only triggers may add to it, and also when the login has no rights on its schema', async () => {
+    await make(`${HISTORY} ${GRANTS}`);
+    await notes.start();
+    await make(HISTORY);
+    await notes.start();
+  });
+
+  it('refuses to start when anyone may add to it, whether or not the login has rights on its schema', async () => {
+    const loosened = `${HISTORY} ALTER POLICY a ON ${TABLE} WITH CHECK (true);`;
+    await make(`${loosened} ${GRANTS}`);
+    await assert.rejects(notes.start(), gaps(`shared_table_policies_differ ${TABLE}`));
+    await make(loosened);
+    await assert.rejects(notes.start(), gaps(`shared_table_policies_differ ${TABLE}`));
+  });
+
+  it('refuses to start when it is a view', async () => {
+    await make(`CREATE SCHEMA record_history; CREATE VIEW ${TABLE} WITH (security_invoker = true) AS SELECT 1 AS id;`);
+    await assert.rejects(notes.start(), gaps(`shared_table_missing ${TABLE}`));
+  });
+
+  it('holds it to the roles of a shared entity that is kept in it', async () => {
+    await make(`${HISTORY} ${GRANTS}`);
+    const shared = [{ entity: 'SharedRecordVersion', table: 'shared_record_version', add: ['EDITOR'], change: [], remove: [] }];
+    const check = { ...CHECK, needsKeyTable: false, needsRunTable: false, schemas: ['public', 'record_history'], shared, timeLimitMs: 10_000 };
+    await assert.rejects(checkDatabase({ ...check, sql: notes.db.connect(ROLES.service) }), gaps(`shared_table_policies_differ ${TABLE}`));
+  });
+});
+
+// The history's own SQL, so that a change of its policies shows here.
+const HISTORY_LIBRARY = new URL('../../../pg-record-history/dist/index.js', import.meta.url);
+
+describe('the startup check of a database that keeps record history', { skip: !existsSync(HISTORY_LIBRARY) && 'pg-record-history is not beside this package' }, () => {
+  let notes: NotesDatabase;
+  before(async () => {
+    notes = await createNotesDatabase('history');
+    const { installHistorySql } = (await import(HISTORY_LIBRARY.href)) as { installHistorySql(o: { login: string; tenantSetting: string }): string };
+    await notes.db.migrate(installHistorySql({ login: ROLES.service, tenantSetting: 'app.tenant_id' }));
+  });
+  after(() => notes.db.drop());
+
+  it('starts, though the login may insert into the history of shared records', async () => {
+    const [right] = await notes.db.connect(ROLES.service)`select has_table_privilege('record_history.shared_record_version', 'insert') as held`;
+    assert.equal(right!.held, true);
+    await notes.start();
+  });
+
+  it('refuses to start when a policy on it is loosened', async () => {
+    await notes.db.migrate('ALTER POLICY triggers_add ON record_history.shared_record_version WITH CHECK (true)');
+    await assert.rejects(notes.start(), (error: unknown) => {
+      assert.ok(error instanceof TenantWallError);
+      assert.deepEqual(error.gaps.map((g) => [g.check, g.object]), [['shared_table_policies_differ', 'record_history.shared_record_version']]);
+      return true;
+    });
   });
 });
