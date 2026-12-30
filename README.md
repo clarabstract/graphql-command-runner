@@ -616,7 +616,9 @@ It also says what the operations are about:
 
 - `entities`: each entity spec's description, properties, lifecycles and
   `label`, in the spec's own names. A label says how a person recognises one
-  record, as text and properties in order.
+  record, as text and properties in order. A property in it can have a
+  `format`, which says how a date, a time or a number is written there:
+  `{properties.joined-at, date, ::yMMM}` reads "Dec 2026".
 - `types`: for each object, input and enum type of the schema, which entity,
   property, value, lifecycle, state or transition it and its fields or values
   refer to.
@@ -669,7 +671,8 @@ console.log(service.entities[0].label);
 - **Every entity needs a `label`.** A spec without one is refused
   (`entity_label_missing`), and so is a label whose properties no one object
   type that an operation returns in full has, along with `id: ID!`
-  (`entity_label_not_returned`).
+  (`entity_label_not_returned`). A format that can't be read, or that doesn't
+  go with the property's type, is refused too (`entity_label_invalid`).
 - **What the schema refers to must be in the specs**: a `@spec` naming a
   property, lifecycle, state or transition its entity spec doesn't have is
   refused (`entity_reference_unknown`).

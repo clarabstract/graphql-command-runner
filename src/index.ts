@@ -20,6 +20,7 @@ export type {
   Handler,
   HandlerContext,
   JsonValue,
+  LabelFormat,
   LabelPart,
   LifecycleDescription,
   ObjectShape,

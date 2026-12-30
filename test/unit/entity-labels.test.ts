@@ -101,6 +101,73 @@ describe('entity_label_invalid', () => {
   });
 });
 
+describe('the format of a value in a label', () => {
+  const VISIT = `type Visit @spec(path: "entities.visit") { id: ID! code: String joinedAt: DateTime day: String size: Int price: Float seen: Boolean room: ID }`;
+  const properties = [
+    '  joined-at:\n    type: date-time\n',
+    '  day:\n    type: date\n',
+    '  size:\n    type: whole-number\n',
+    '  price:\n    type: decimal\n',
+    '  seen:\n    type: yes-no\n',
+    '  kind:\n    type: scalars.kind\n',
+    '  room:\n    type: entities.room\n',
+  ].join('');
+  const visit = (label: string) =>
+    service(`${VISIT} ${ROOM} type Query { visit: Visit ${R} room: Room ${R} }`, labelled('visit', `label: ${JSON.stringify(label)}`, properties), labelled('room', 'label: "{properties.code}"'));
+  const partsOf = (label: string) => accepted(visit(label)).entities.find((e) => e.name === 'visit')!.label.parts;
+
+  it('is given out with the property, and is not there without one', () => {
+    assert.deepEqual(partsOf('{properties.code} (joined {properties.joined-at, date, ::yMMM}) {properties.joined-at}'), [
+      { kind: 'property', property: 'code', link: null },
+      { kind: 'text', text: ' (joined ' },
+      { kind: 'property', property: 'joined-at', link: null, format: { type: 'date', style: '::yMMM' } },
+      { kind: 'text', text: ') ' },
+      { kind: 'property', property: 'joined-at', link: null },
+    ]);
+  });
+
+  it('is taken in every style that goes with the type, however it is spaced', () => {
+    const given = {
+      'joined-at, date, short': ['date', 'short'],
+      'joined-at,date,full': ['date', 'full'],
+      'joined-at,\n  time ,  medium ': ['time', 'medium'],
+      'joined-at, time, ::jmm': ['time', '::jmm'],
+      'joined-at, date, ::yMMMdjmmz': ['date', '::yMMMdjmmz'],
+      'day, date, :: EEEEdMMMM': ['date', '::EEEEdMMMM'],
+      'size, number, integer': ['number', 'integer'],
+      'price, number, percent': ['number', 'percent'],
+      'price, number, ::.00': ['number', '::.00'],
+      'price, number, ::currency/CAD  .00': ['number', '::currency/CAD .00'],
+      'price, number, ::compact-short': ['number', '::compact-short'],
+      'size, number, ::group-off': ['number', '::group-off'],
+    };
+    for (const [written, [type, style]] of Object.entries(given)) {
+      const [part] = partsOf(`{properties.${written}}`);
+      assert.deepEqual(part?.kind === 'property' && part.format, { type, style }, written);
+    }
+  });
+
+  it('is refused when it cannot be read or does not go with the type', () => {
+    for (const written of [
+      'joined-at,', 'joined-at, date', 'joined-at, date,', 'joined-at, date, ::', 'joined-at, date, tiny', 'joined-at, date, constructor', 'joined-at, day, short', 'joined-at, constructor, short',
+      'joined-at, date, ::foo', 'joined-at, date, ::yMMMx', 'joined-at, date, ::MMMMMMM', 'joined-at, date, ::ddd', 'joined-at, date, ::yMy', 'joined-at, time, ::jhmm', 'joined-at, time, ::z', 'joined-at, date, ::yw', 'joined-at, date, ::y-M', "joined-at, date, ::y'x'", 'joined-at, date, ::G', 'joined-at, date, short, long',
+      'joined-at, date, yMMM', 'joined-at, number, ::.00', 'joined-at , date, short',
+      'day, time, short', 'day, date, ::yMMMdjmm', 'day, date, ::yz',
+      'size, date, short', 'price, number', 'price, number, short', 'price, number, ::foo', 'price, number, ::.00 foo', 'price, number, ::currency/X', 'price, number, ::unit/zzz', 'price, number, ::scale/abc', 'price, number, ::integer-width/+000',
+      'code, date, short', 'code, number, integer', 'seen, number, integer', 'kind, date, short', 'room, date, short',
+    ]) {
+      assert.deepEqual(problemsOf(visit(`{properties.${written}}`)), ['entity_label_invalid entities.visit.label'], written);
+    }
+  });
+
+  it('changes nothing about how strict the label is', () => {
+    const spec = labelled('visit', 'label: "{properties.joined-at, date, ::yMMM}"', '  joined-at:\n    type: date-time\n    sensitivity: personal\n    untrusted: true\n');
+    const { label } = accepted(service(`type Visit @spec(path: "entities.visit") { id: ID! joinedAt: DateTime } type Query { visit: Visit ${R} }`, spec)).entities[0]!;
+    assert.equal(label.sensitivity, 'personal');
+    assert.equal(label.untrusted, true);
+  });
+});
+
 describe('entity_label_not_returned', () => {
   const BOTH = labelled('room', 'label: "{properties.code} {properties.name}"');
   const not = 'entity_label_not_returned entities.room.label';

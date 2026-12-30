@@ -2,6 +2,7 @@
 // whether the service returns what each one needs.
 import { isObjectType } from 'graphql';
 import type { EntitySpec, EntitySpecs } from './entity-specs.ts';
+import { readLabelFormat } from './label-format.ts';
 import { entityOf } from './link-positions.ts';
 import { report, type Problems } from './problems.ts';
 import { objectTypesInFull } from './response-shape.ts';
@@ -16,13 +17,22 @@ function partsOf(label: unknown, spec: EntitySpec): readonly LabelPart[] | { pro
   // Split on a capture: every second piece is what one pair of braces holds.
   for (const [index, piece] of label.split(/\{([^{}]*)\}/).entries()) {
     if (index % 2 === 0) {
-      if (/[{}]/.test(piece)) return { problem: 'it has a brace that is not part of a {properties.<key>}' };
+      if (/[{}]/.test(piece)) return { problem: 'it has a brace that is not part of a {properties.<key>} or {properties.<key>, <type>, <style>}' };
       if (piece !== '') parts.push({ kind: 'text', text: piece });
       continue;
     }
-    const property = piece.startsWith('properties.') ? spec.properties.get(piece.slice('properties.'.length)) : undefined;
+    const comma = piece.indexOf(',');
+    const reference = comma === -1 ? piece : piece.slice(0, comma);
+    const property = reference.startsWith('properties.') ? spec.properties.get(reference.slice('properties.'.length)) : undefined;
     if (!property) return { problem: `it holds {${piece}}, which is not {properties.<key>} for a property of the entity` };
-    parts.push({ kind: 'property', property: property.name, link: property.type.kind === 'link' ? property.type.entity : null });
+    const part = { kind: 'property', property: property.name, link: property.type.kind === 'link' ? property.type.entity : null } as const;
+    if (comma === -1) {
+      parts.push(part);
+      continue;
+    }
+    const format = readLabelFormat(piece.slice(comma + 1), property);
+    if ('problem' in format) return format;
+    parts.push({ ...part, format });
   }
   return parts.some((part) => part.kind === 'property') ? parts : { problem: 'it holds no property of the entity' };
 }

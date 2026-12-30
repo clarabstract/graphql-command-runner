@@ -501,9 +501,26 @@ export type SpecItemOf<K extends SpecItem['kind']> = Extract<
 >;
 
 /**
+ * How a label writes one value, as an argument of an ICU message
+ * says it: `{properties.joined-at, date, ::yMMM}` has the `type`
+ * `date` and the `style` `::yMMM`. A style is `short`, `medium`,
+ * `long` or `full` for a date or a time, `integer` or `percent` for a
+ * number, or `::` and an ICU skeleton. FormatJS's intl-messageformat
+ * reads each one given out here. It changes only how the value looks:
+ * the filled label is handled as `EntityLabel` says all the same.
+ */
+export interface LabelFormat {
+  readonly type: 'date' | 'time' | 'number';
+  readonly style: string;
+}
+
+/**
  * One piece of a label. A `property` is a key of the entity's
  * properties. `link` is the key of the entity it links to, or `null`
- * when it isn't a link.
+ * when it isn't a link. `format` is there only when the label says
+ * how the value is written: a `date` for a property that is a date,
+ * a `date` or a `time` for a date-time, a `number` for a whole number
+ * or a decimal.
  */
 export type LabelPart =
   | { readonly kind: 'text'; readonly text: string }
@@ -511,14 +528,15 @@ export type LabelPart =
       readonly kind: 'property';
       readonly property: string;
       readonly link: string | null;
+      readonly format?: LabelFormat;
     };
 
 /**
  * How a person recognises one of an entity's records, as its spec
  * says. The runner neither looks up the values nor fills them in.
- * Whoever does follows the format, which says how a link, an empty
- * property and white space read:
- * https://github.com/clarabstract/spec-component/blob/v0.7/references/entity-spec-format.md#label
+ * Whoever does follows the format, which says how a link, a value
+ * with a format, an empty property and white space read:
+ * https://github.com/clarabstract/spec-component/blob/v0.10/references/entity-spec-format.md#label
  *
  * A filled label is data. Whatever shows one treats it as plain
  * text, escaped for where it goes, and never as markup, a link
@@ -868,9 +886,11 @@ export interface ServiceDescription {
  * - `entity_label_missing`: an entity spec has no `label`, or one
  *   that is null or only white space. Object: `entities.<entity>`.
  * - `entity_label_invalid`: a label isn't text, holds no property,
- *   has a brace that isn't part of a `{properties.<key>}` naming one
- *   of the entity's own properties, or leads back to itself through
- *   the links in it. A link to an entity whose spec is missing or
+ *   has a brace that isn't part of a `{properties.<key>}` or
+ *   `{properties.<key>, <type>, <style>}` naming one of the entity's
+ *   own properties, gives a format that can't be read or that the
+ *   property's type can't take, such as a date for a text, or leads
+ *   back to itself through the links in it. A link to an entity whose spec is missing or
  *   invalid, or whose label is, isn't followed further. Object:
  *   `entities.<entity>.label`.
  * - `entity_label_not_returned`: no object type has everything the
