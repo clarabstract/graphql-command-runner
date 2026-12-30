@@ -41,8 +41,8 @@ function patternProblem(type: LabelFormat['type'], pattern: string, of: string):
   const unknown = `it has the pattern ::${pattern}, which can't be read`;
   if (type === 'number') {
     const words = pattern.split(/\s+/);
-    // Each word by itself has to set something, as one that is skipped sets nothing.
-    const known = words.every((word) => /^[\w.,/+*#@!?-]+$/.test(word) && Object.keys(optionsOf(type, word) ?? {}).length > 0);
+    // Each word by itself has to set something, as one that is skipped sets nothing. A scale would lose digits of a decimal sent as text.
+    const known = words.every((word) => !word.startsWith('scale/') && /^[\w.,/+*#@!?-]+$/.test(word) && Object.keys(optionsOf(type, word) ?? {}).length > 0);
     return known && optionsOf(type, pattern) ? null : unknown;
   }
   const runs = pattern.match(/([A-Za-z])\1*|[^A-Za-z]/g) ?? [];

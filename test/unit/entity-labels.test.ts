@@ -153,7 +153,7 @@ describe('the format of a value in a label', () => {
       'joined-at, date, ::foo', 'joined-at, date, ::yMMMx', 'joined-at, date, ::MMMMMMM', 'joined-at, date, ::ddd', 'joined-at, date, ::yMy', 'joined-at, time, ::jhmm', 'joined-at, time, ::z', 'joined-at, date, ::yw', 'joined-at, date, ::y-M', "joined-at, date, ::y'x'", 'joined-at, date, ::G', 'joined-at, date, short, long',
       'joined-at, date, yMMM', 'joined-at, number, ::.00', 'joined-at , date, short',
       'day, time, short', 'day, date, ::yMMMdjmm', 'day, date, ::yz',
-      'size, date, short', 'price, number', 'price, number, short', 'price, number, ::foo', 'price, number, ::.00 foo', 'price, number, ::currency/X', 'price, number, ::unit/zzz', 'price, number, ::scale/abc', 'price, number, ::integer-width/+000',
+      'size, date, short', 'price, number', 'price, number, short', 'price, number, ::foo', 'price, number, ::.00 foo', 'price, number, ::currency/X', 'price, number, ::unit/zzz', 'price, number, ::scale/abc', 'price, number, ::scale/100 .00', 'price, number, ::integer-width/+000',
       'code, date, short', 'code, number, integer', 'seen, number, integer', 'kind, date, short', 'room, date, short',
     ]) {
       assert.deepEqual(problemsOf(visit(`{properties.${written}}`)), ['entity_label_invalid entities.visit.label'], written);
