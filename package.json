@@ -27,6 +27,7 @@
   },
   "dependencies": {
     "intl-messageformat": "13.1.0",
+    "mdast-util-from-markdown": "2.1.0",
     "pg-tenant-guard": "file:../pg-tenant-guard",
     "yaml": "2.9.1"
   },

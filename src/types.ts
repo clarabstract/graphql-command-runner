@@ -735,6 +735,15 @@ export interface ServiceDescription {
    * The schema as served: the framework's declarations and each
    * `expectedVersion` and `idempotencyKey` argument added. It has no
    * resolvers, so it can't run an operation.
+   *
+   * No description in it keeps the line breaks its author wrapped it
+   * with, and neither does any description given here from it. Each
+   * is read as Markdown (CommonMark), and the lines of one paragraph
+   * are joined with a space. Blank lines, list items, code blocks,
+   * headings and hard breaks stay as written. So do the breaks
+   * before a line that starts with `•`, `|` or a number followed by
+   * `.` or `)`, the break after a line that starts with `|`, and a
+   * whole paragraph with a table's `---|` row.
    */
   readonly schema: GraphQLSchema;
   /** The values of the schema's `Role` enum, in order. */

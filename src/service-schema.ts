@@ -37,6 +37,7 @@ import { report, type Problems } from './problems.ts';
 import { readRecords } from './record-references.ts';
 import { applyScalarRules } from './scalars.ts';
 import type { OperationDescription } from './types.ts';
+import { unwrapDescription } from './unwrap-description.ts';
 
 /** The argument names the framework adds to operations itself, so a schema may not use them. */
 const RESERVED_ARGUMENT_NAMES: readonly string[] = [IDEMPOTENCY_KEY, VERSION_ARGUMENT, 'tenant'];
@@ -133,7 +134,7 @@ export function buildServiceSchema(text: unknown, specs: EntitySpecs, problems: 
       for (const name of extended) report(problems, 'schema_invalid', 'schema', `it extends ${name}, which the framework declares`);
       return undefined;
     }
-    merged = concatAST([document, framework]);
+    merged = unwrapDescriptions(concatAST([document, framework]));
     schema = buildASTSchema(merged);
     const errors = validateSchema(schema);
     if (errors.length > 0) {
@@ -172,6 +173,13 @@ export function buildServiceSchema(text: unknown, specs: EntitySpecs, problems: 
   if (mutation && [...added.values()].some((nodes) => nodes.length > 0)) schema = buildASTSchema(withArguments(merged, mutation.name, added), { assumeValid: true });
   applyScalarRules(schema);
   return { schema, document, operations: readOperations(schema, records, added) };
+}
+
+/** `document` with each description's hard wraps removed, so the schema as served has none. */
+function unwrapDescriptions(document: DocumentNode): DocumentNode {
+  return visit(document, {
+    StringValue: (node, key) => (key === 'description' ? { ...node, value: unwrapDescription(node.value) } : undefined),
+  });
 }
 
 /** The framework's types that `document` extends. An extension could change what the runner relies on, such as `Effect`'s values. */
